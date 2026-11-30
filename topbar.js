@@ -14,7 +14,41 @@ const NATIVE_MENU = [
   ['option_start_new_chat', 'fa-plus', '开始新聊天'],
 ];
 const DEFAULT_FONTS = [
+  { id: 'bj-144', name: "975 朦胧黑体", family: "LXGW 975 HazyGo SC 500W", url: 'https://fontsapi.zeoseven.com/144/main/result.css', note: "黑体", tags: ["黑体"] },
+  { id: 'bj-387', name: "Nowar Rounded 有爱圆体", family: "Nowar Rounded TW Wc", url: 'https://fontsapi.zeoseven.com/387/main/result.css', note: "圆体", tags: ["圆体"] },
+  { id: 'bj-309', name: "京華老宋体", family: "KingHwaOldSong", url: 'https://fontsapi.zeoseven.com/309/main/result.css', note: "宋体", tags: ["宋体"] },
+  { id: 'bj-232', name: "Y式筆書", family: "YshiPen-ShutiCL", url: 'https://fontsapi.zeoseven.com/232/main/result.css', note: "楷书", tags: ["楷书"] },
+  { id: 'bj-546', name: "昭源宋體", family: "Chiron Sung HK VF", url: 'https://fontsapi.zeoseven.com/546/main/result.css', note: "宋体", tags: ["宋体"] },
+  { id: 'bj-427', name: "GuanKiapTsingKhai 原俠正楷", family: "GuanKiapTsingKhai", url: 'https://fontsapi.zeoseven.com/427/main/result.css', note: "楷书", tags: ["楷书"] },
+  { id: 'bj-256', name: "Huiwen Mincho 汇文明朝体", family: "Huiwen-mincho", url: 'https://fontsapi.zeoseven.com/256/main/result.css', note: "创意", tags: ["创意"] },
   { id: 'preset-lxgw', name: '霞鹜文楷', family: 'LXGW WenKai, 霞鹜文楷', url: 'https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css' },
+];
+// 啵叽's colour schemes, there from the start
+const DEFAULT_SCHEMES = [
+  {
+    "name": "RB",
+    "mode": "gradient",
+    "g1": "#ffde4a",
+    "g2": "#9EE684",
+    "g3": "#75FBFD",
+    "s": "#e6aeae"
+  },
+  {
+    "name": "Yuki❄️",
+    "mode": "gradient",
+    "g1": "#ffffff",
+    "g2": "#e1faf6",
+    "g3": "#77fafc",
+    "s": "#e6aeae"
+  },
+  {
+    "name": "ice cream 🍨",
+    "mode": "gradient",
+    "g1": "#fffdf7",
+    "g2": "#ffe2c9",
+    "g3": "#ffb3d2",
+    "s": "#e6aeae"
+  }
 ];
 const DEFAULTS = {
   bright: 100,
@@ -62,7 +96,10 @@ function fontMeta() {
 }
 function allFonts() {
   const meta = fontMeta();
-  const list = [...pawsFonts(), ...settings().fonts]
+  const paws = pawsFonts();
+  const pawsUrls = new Set(paws.map((f) => f.url).filter(Boolean));
+  const own = settings().fonts.filter((f) => !(f.id.startsWith('bj-') && pawsUrls.has(f.url)));
+  const list = [...paws, ...own]
     .filter((f) => !meta.hidden.includes(f.id))
     .map((f) => (meta.names[f.id] ? { ...f, name: meta.names[f.id] } : f));
   const pinned = meta.pinned.map((id) => list.find((f) => f.id === id)).filter(Boolean).map((f) => ({ ...f, pinned: true }));
@@ -111,7 +148,7 @@ function fromRb() {
   const strength = Number(read('dlg_glow_strength_v2'));
   if (Number.isFinite(strength)) s.color.strength = strength;
   const fonts = read('dlg_fonts');
-  if (Array.isArray(fonts) && fonts.length) s.fonts = fonts;
+  if (Array.isArray(fonts) && fonts.length) s.fonts = [...fonts, ...s.fonts.filter((d) => !fonts.some((f) => f.id === d.id || f.url === d.url))];
   const activeFont = read('dlg_font_active');
   if (typeof activeFont === 'string') s.activeFont = activeFont;
   return s;
@@ -139,7 +176,7 @@ function settings() {
     } catch {
       /* nothing to carry over */
     }
-    s.schemes = fromRbTemplates;
+    s.schemes = [...fromRbTemplates, ...structuredClone(DEFAULT_SCHEMES)];
     ctx().saveSettingsDebounced();
   }
   // size / spacing / margins are no longer set here: drop any leftover values
