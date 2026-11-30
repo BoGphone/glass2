@@ -17,7 +17,7 @@ SillyTavern 美化：一套白雾毛玻璃主题，加上三个配套的小插�
 
 1. 酒馆 → 扩展（三个方块图标）→ **安装扩展**，填入：
    ```
-   https://github.com/BoGphone/st-zuimeng-glass
+   https://github.com/BoGphone/glass2
    ```
 2. 下载本仓库里的 [`醉梦·玻璃.json`](醉梦·玻璃.json)，在 用户设置 → 主题 旁边点 **导入**，然后选「醉梦·玻璃」
 3. 刷新页面
