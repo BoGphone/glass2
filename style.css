@@ -1,0 +1,651 @@
+/* ════════ 醉梦顶栏 ════════ */
+/* 醉梦顶栏：和「醉梦·玻璃」一致——白雾、无边框、无阴影 */
+:root {
+  --zg-tb-h: 46px;
+  --zg-tb-glass: rgba(255, 255, 255, 0.2);
+  --zg-tb-soft: rgba(255, 255, 255, 0.1);
+}
+
+/* the tavern's html carries a transform, which would anchor fixed layers to the page */
+body.zg-tb-on { transform: none !important; }
+html:has(body.zg-tb-on) {
+  transform: none !important;
+  -webkit-transform: none !important;
+  perspective: none !important; /* perspective also makes fixed layers measure from the page, not the screen */
+  -webkit-perspective: none !important;
+}
+
+/* 聊天区从顶栏下面开始，顶上轻轻淡出 */
+body.zg-tb-on #chat {
+  margin-top: calc(var(--zg-tb-h) + 4px) !important;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28px) !important;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 28px) !important;
+}
+
+/* ── 顶栏 ── */
+#zg-topbar {
+  position: fixed;
+  top: var(--zg-tb-top, 34px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: var(--sheldWidth, 800px);
+  height: var(--zg-tb-h);
+  z-index: 2999;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 12px 0 14px;
+  box-sizing: border-box;
+  color: #fff;
+}
+#zg-topbar button {
+  -webkit-appearance: none;
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.zg-tb-who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.zg-tb-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--zg-tb-soft);
+}
+.zg-tb-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.zg-tb-avatar img[hidden] { display: none; }
+.zg-tb-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.zg-tb-name,
+.zg-tb-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+.zg-tb-name { font-size: 14px; font-weight: 600; letter-spacing: 0.03em; }
+.zg-tb-sub { font-size: 11px; opacity: 0.7; }
+.zg-tb-sub:empty { display: none; }
+.zg-tb-actions { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
+.zg-tb-follow {
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  display: grid !important;
+  place-items: center;
+  background: #fff !important;
+  color: #1c1c1c !important;
+  font-size: 12px;
+  transition: transform 0.15s;
+}
+.zg-tb-follow[hidden] { display: none !important; }
+.zg-tb-follow:active { transform: scale(0.9); }
+.zg-tb-follow .fa-check,
+.zg-tb-follow.is-on .fa-plus { display: none; }
+.zg-tb-follow.is-on .fa-check { display: inline; }
+.zg-tb-follow.is-on { background: var(--zg-tb-glass) !important; color: #fff !important; }
+.zg-tb-icon { font-size: 19px; opacity: 0.9; transition: transform 0.15s, opacity 0.2s; }
+.zg-tb-icon:active { transform: scale(0.9); }
+#zg-topbar .zg-tb-gear { margin-left: auto; }
+
+/* 聊天操作小菜单 */
+.zg-tb-menu {
+  position: absolute;
+  top: calc(var(--zg-tb-h) - 2px);
+  right: 10px; /* 跟着最右边的聊天按钮 */
+  min-width: 160px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--zg-tb-glass);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
+  display: flex;
+  flex-direction: column;
+}
+.zg-tb-menu[hidden] { display: none; }
+.zg-tb-menu button {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px !important;
+  border-radius: 10px;
+  font-size: 13px;
+  text-align: left;
+}
+.zg-tb-menu button:active { background: var(--zg-tb-soft) !important; }
+
+/* ── 背景层：亮度遮罩 + 卡面背景 ── */
+#zg-tb-dimmer {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  opacity: 0;
+  z-index: -1;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+#zg-tb-stage {
+  --zg-stage-fit: cover;
+  --zg-stage-x: 50%;
+  --zg-stage-y: 50%;
+  --zg-stage-zoom: 1;
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: var(--sheldWidth, 800px);
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s, filter 0.2s;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
+}
+#zg-tb-stage.is-on { opacity: 1; }
+:is(#zg-tb-stage, .zg-tb-frame-pic)::before,
+:is(#zg-tb-stage, .zg-tb-frame-pic)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--zg-stage-img, none);
+  background-repeat: no-repeat;
+}
+:is(#zg-tb-stage, .zg-tb-frame-pic)::before {
+  display: none;
+  background-size: cover;
+  background-position: center;
+  filter: blur(32px) brightness(0.85);
+  transform: scale(1.2);
+}
+:is(#zg-tb-stage, .zg-tb-frame-pic).is-contain::before { display: block; }
+:is(#zg-tb-stage, .zg-tb-frame-pic)::after {
+  background-size: var(--zg-stage-fit);
+  background-position: var(--zg-stage-x) var(--zg-stage-y);
+  transform: scale(var(--zg-stage-zoom));
+  transform-origin: var(--zg-stage-x) var(--zg-stage-y);
+}
+:is(#zg-tb-stage, .zg-tb-frame-pic).is-contain::after {
+  inset: auto;
+  left: var(--zg-stage-l, 0);
+  top: var(--zg-stage-t, 0);
+  width: var(--zg-stage-w, 100%);
+  height: var(--zg-stage-h, 100%);
+  background-size: 100% 100%;
+}
+:is(#zg-tb-stage, .zg-tb-frame-pic).is-contain.fade-x::after {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 14%, #000 86%, transparent 100%);
+}
+:is(#zg-tb-stage, .zg-tb-frame-pic).is-contain.fade-y::after {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 86%, transparent 100%);
+}
+#zg-tb-stage.is-full {
+  left: 0;
+  transform: none;
+  max-width: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* ── 设置面板（背景 / 字体） ── */
+#zg-tb-sheet {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  margin: 0 auto;
+  max-width: 520px;
+  top: calc(var(--zg-tb-top, 34px) + var(--zg-tb-h));
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  color: #fff;
+  font-size: 13px;
+  background: var(--zg-tb-glass);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  backdrop-filter: blur(26px) saturate(140%);
+  overflow: hidden;
+}
+#zg-tb-sheet[hidden] { display: none; }
+#zg-tb-sheet button { -webkit-appearance: none; appearance: none; border: none; font: inherit; color: inherit; cursor: pointer; }
+.zg-tb-sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 6px; }
+.zg-tb-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 14px; background: var(--zg-tb-soft); }
+.zg-tb-tabs button { padding: 6px 16px; border-radius: 11px; background: none; font-weight: 600; opacity: 0.75; }
+.zg-tb-tabs button.is-on { background: rgba(255, 255, 255, 0.9); color: #1c1c1c; opacity: 1; }
+.zg-tb-close { width: 30px; height: 30px; border-radius: 50%; background: var(--zg-tb-soft); }
+.zg-tb-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.zg-tb-sec { margin-top: 8px; font-size: 11px; letter-spacing: 0.16em; opacity: 0.6; font-weight: 600; }
+.zg-tb-hint { font-size: 11px; opacity: 0.6; }
+.zg-tb-group { display: flex; flex-direction: column; gap: 12px; padding: 12px; border-radius: 16px; background: var(--zg-tb-soft); }
+.zg-tb-slider { display: flex; flex-direction: column; gap: 6px; }
+.zg-tb-slider-head { display: flex; justify-content: space-between; opacity: 0.85; }
+.zg-tb-val { font-variant-numeric: tabular-nums; opacity: 0.7; }
+.zg-tb-slider input[type='range'] { width: 100%; margin: 0; }
+.zg-tb-check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.zg-tb-textbtn { align-self: flex-start; padding: 7px 14px; border-radius: 999px; background: var(--zg-tb-soft); font-size: 12px; }
+.zg-tb-textbtn.is-primary { background: rgba(255, 255, 255, 0.9); color: #1c1c1c !important; font-weight: 600; }
+
+/* 字体预览：像一小段真实聊天，滚动下面的设置时一直钉在上面 */
+.zg-tb-preview {
+  position: sticky;
+  top: -6px;
+  z-index: 2;
+  padding: 12px 8px 14px;
+  border-radius: 16px;
+  background: rgba(16, 16, 16, 0.6);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  text-align: left;
+}
+.zg-tb-preview-name { font-size: 12px; font-weight: 600; opacity: 0.7; margin: 0 0 4px; }
+.zg-tb-preview-text p { margin: 0; }
+.zg-tb-preview q::before,
+.zg-tb-preview q::after { content: none; }
+.zg-tb-seg { display: flex; gap: 4px; padding: 3px; border-radius: 14px; background: var(--zg-tb-soft); }
+.zg-tb-seg button { flex: 1; padding: 7px 0; border-radius: 11px; background: none; font-weight: 600; opacity: 0.75; }
+.zg-tb-seg button.is-on { background: rgba(255, 255, 255, 0.9); color: #1c1c1c; opacity: 1; }
+.zg-tb-swatches { display: flex; gap: 10px; }
+.zg-tb-swatch { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; opacity: 0.85; cursor: pointer; }
+.zg-tb-swatch input[type='color'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 38px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  cursor: pointer;
+}
+.zg-tb-swatch input[type='color']::-webkit-color-swatch-wrapper { padding: 0; }
+.zg-tb-swatch input[type='color']::-webkit-color-swatch { border: none; border-radius: 12px; }
+.zg-tb-swatch input[type='color']::-moz-color-swatch { border: none; border-radius: 12px; }
+
+.zg-tb-fonts { display: flex; flex-direction: column; gap: 6px; }
+.zg-tb-font {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--zg-tb-soft);
+  text-align: left;
+}
+.zg-tb-font.is-on { background: rgba(255, 255, 255, 0.22); }
+.zg-tb-tick { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; box-sizing: border-box; border: 1.5px solid rgba(255, 255, 255, 0.55); }
+.zg-tb-font.is-on .zg-tb-tick { background: #fff; border-color: #fff; }
+.zg-tb-font-name { font-weight: 600; white-space: nowrap; }
+.zg-tb-font-sub { flex: 1; min-width: 0; font-size: 11px; opacity: 0.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zg-tb-font-del { margin-left: auto; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: var(--zg-tb-soft); font-size: 11px; }
+.zg-tb-form { display: flex; flex-direction: column; gap: 8px; }
+.zg-tb-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 12px;
+  background: var(--zg-tb-soft);
+  color: #fff;
+  font-size: 12px;
+  outline: none;
+}
+.zg-tb-input::placeholder { color: rgba(255, 255, 255, 0.5); }
+
+@media (max-width: 600px) {
+  #zg-topbar { max-width: 100%; left: 0; transform: none; padding: 0 10px; gap: 12px; }
+  .zg-tb-avatar { width: 32px; height: 32px; }
+  .zg-tb-name,
+  .zg-tb-sub { max-width: 104px; }
+  #zg-tb-stage { left: 0; transform: none; max-width: 100%; -webkit-mask-image: none; mask-image: none; }
+}
+
+/* 选中的标签：白底深字 */
+#zg-tb-sheet .zg-tb-tabs button.is-on,
+#zg-tb-sheet .zg-tb-seg button.is-on { color: #1c1c1c !important; }
+
+/* 背景预览小框：按屏幕比例，跟着拉杆实时变 */
+.zg-tb-frame-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.zg-tb-frame {
+  position: relative;
+  width: min(42%, 150px);
+  overflow: hidden;
+  border-radius: 14px;
+  background: #000;
+  isolation: isolate;
+}
+.zg-tb-frame > div { position: absolute; top: 0; bottom: 0; }
+.zg-tb-frame-native { left: 0; right: 0; }
+.zg-tb-frame-pic { overflow: hidden; }
+.zg-tb-frame-pic[hidden] { display: none; }
+.zg-tb-frame-dim { left: 0; right: 0; background: #000; pointer-events: none; }
+
+/* 模糊/锐化拉杆：中间一道小刻度，就是原图 */
+.zg-tb-slider.is-centered input[type='range'] {
+  background: linear-gradient(90deg, transparent calc(50% - 1px), rgba(255, 255, 255, 0.85) calc(50% - 1px), rgba(255, 255, 255, 0.85) calc(50% + 1px), transparent calc(50% + 1px)) center / 100% 10px no-repeat, rgba(255, 255, 255, 0.28) !important;
+}
+
+/* 字体库：搜索 + 标签 + 可滚动列表 */
+.zg-tb-tags { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.zg-tb-tags::-webkit-scrollbar { display: none; }
+#zg-tb-sheet .zg-tb-tag { flex-shrink: 0; padding: 5px 12px; border-radius: 999px; background: var(--zg-tb-soft); font-size: 12px; opacity: 0.8; white-space: nowrap; }
+#zg-tb-sheet .zg-tb-tag.is-on { background: rgba(255, 255, 255, 0.9); color: #1c1c1c !important; opacity: 1; }
+.zg-tb-fonts-scroll { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
+
+/* ── 选色器：色相 / 饱和度 / 明度，拉杆本身显示颜色 ── */
+.zg-tb-picker { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 16px; background: var(--zg-tb-soft); }
+.zg-tb-picker-head { display: flex; align-items: center; gap: 10px; }
+.zg-tb-picker-swatch { width: 38px; height: 38px; border-radius: 12px; flex-shrink: 0; }
+.zg-tb-picker-hex { width: 120px !important; font-family: ui-monospace, Menlo, monospace !important; letter-spacing: 0.08em; text-transform: uppercase; }
+.zg-tb-picker-row { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+/* 酒馆给所有拉杆压了 75% 亮度和一圈内阴影，颜色会发灰发暗：这里的拉杆不要 */
+#zg-tb-sheet input[type="range"] { filter: none !important; box-shadow: none !important; }
+#zg-tb-sheet .zg-tb-picker input[type='range'] {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  width: 100%;
+  height: 12px !important;
+  margin: 0;
+  border-radius: 6px !important;
+  background: var(--track, rgba(255, 255, 255, 0.28)) !important;
+}
+#zg-tb-sheet .zg-tb-picker input[type='range']::-webkit-slider-thumb {
+  width: 22px !important;
+  height: 22px !important;
+  border: 2px solid rgba(0, 0, 0, 0.18) !important;
+  background: #fff !important;
+}
+#zg-tb-sheet .zg-tb-picker input[type='range']::-moz-range-thumb { width: 18px; height: 18px; border: 2px solid rgba(0, 0, 0, 0.18); background: #fff; }
+
+/* 三色渐变的三个色块：点哪个就调哪个 */
+.zg-tb-slots { display: flex; gap: 8px; }
+#zg-tb-sheet .zg-tb-slot { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0; background: none; font-size: 11px; opacity: 0.75; }
+.zg-tb-slot-sw { width: 100%; height: 34px; border-radius: 11px; }
+#zg-tb-sheet .zg-tb-slot.is-on { opacity: 1; font-weight: 600; }
+#zg-tb-sheet .zg-tb-slot.is-on .zg-tb-slot-sw { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* 配色方案 */
+.zg-tb-saverow { display: flex; gap: 8px; align-items: center; }
+.zg-tb-saverow .zg-tb-input { flex: 1; }
+.zg-tb-saverow .zg-tb-textbtn { align-self: auto; flex-shrink: 0; }
+.zg-tb-schemes { display: flex; flex-direction: column; gap: 6px; }
+#zg-tb-sheet .zg-tb-scheme { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--zg-tb-soft); text-align: left; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.zg-tb-scheme-bar { width: 52px; height: 20px; border-radius: 7px; flex-shrink: 0; }
+.zg-tb-scheme-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 长按出来的小菜单 */
+#zg-tb-sheet .zg-tb-font { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.zg-tb-pin { margin-left: auto; font-size: 11px; opacity: 0.7; }
+.zg-tb-action { position: absolute; inset: 0; z-index: 10; background: rgba(0, 0, 0, 0.35); }
+.zg-tb-action-card {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 20px;
+  background: rgba(32, 32, 32, 0.94);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+.zg-tb-action-title { padding: 6px 10px 8px; font-size: 12px; opacity: 0.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#zg-tb-sheet .zg-tb-action-card button { padding: 13px; border-radius: 14px; background: rgba(255, 255, 255, 0.08); font-size: 14px; }
+#zg-tb-sheet .zg-tb-action-card button.is-danger { color: #ff8f8f; }
+#zg-tb-sheet .zg-tb-action-card .zg-tb-action-cancel { background: none; opacity: 0.7; }
+
+/* 链接失效的字体：变灰 */
+#zg-tb-sheet .zg-tb-font.is-broken { opacity: 0.45; }
+#zg-tb-sheet .zg-tb-font.is-broken .zg-tb-font-sub { color: #ff9b9b; opacity: 1; }
+
+/* 面板里每一块都保持自己的高度，不被挤扁（字体标签那一排之前被压成一条线） */
+.zg-tb-sheet-body > * { flex-shrink: 0; }
+
+
+/* ════════ API 方案 ════════ */
+/* API 方案：把酒馆自带的连接配置做成一排可以点的卡片 */
+#zg-profiles {
+  margin: 2px 0 10px;
+}
+#zg-profiles .zg-profiles-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+#zg-profiles .zg-profiles-title {
+  font-size: 1.15em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+#zg-profiles .zg-profiles-actions { display: flex; gap: 6px; }
+#zg-profiles .zg-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
+  cursor: pointer;
+  transition: background 0.2s, transform 0.15s;
+}
+#zg-profiles .zg-icon-btn:hover { background: rgba(255, 255, 255, 0.16); }
+#zg-profiles .zg-icon-btn:active { transform: scale(0.92); }
+#zg-profiles .zg-icon-btn.is-on { background: rgba(255, 255, 255, 0.9); color: #1c1c1c; }
+
+#zg-profiles .zg-profile-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#zg-profiles .zg-profile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px 9px;
+  border-radius: 14px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: none !important;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, transform 0.15s;
+}
+#zg-profiles .zg-profile:hover { background: rgba(255, 255, 255, 0.11); }
+#zg-profiles .zg-profile:active { transform: scale(0.97); }
+#zg-profiles .zg-profile.is-active {
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: none !important;
+}
+#zg-profiles .zg-profile-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-weight: 700;
+  font-size: 0.98em;
+}
+#zg-profiles .zg-profile-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#zg-profiles .zg-profile-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.3);
+}
+#zg-profiles .zg-profile.is-active .zg-profile-dot {
+  background: #7ee2a8;
+  box-shadow: none !important;
+}
+#zg-profiles .zg-profile-model {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8em;
+  opacity: 0.72;
+}
+#zg-profiles .zg-profile-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 0.72em;
+  opacity: 0.8;
+}
+#zg-profiles .zg-profile-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 9px;
+  font-size: 0.82em;
+  opacity: 0.75;
+}
+#zg-profiles .zg-profile-status i { font-size: 8px; color: #7ee2a8; }
+
+/* 齿轮没打开时，原来那一堆设置都收起来 */
+#rm_api_block.zg-collapsed > :not(#zg-profiles) { display: none !important; }
+#rm_api_block:not(.zg-collapsed) #zg-profiles {
+  padding-bottom: 10px;
+  border-bottom: none;
+}
+
+#zg-profiles .zg-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.9);
+  color: #1c1c1c;
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 600;
+  cursor: pointer;
+}
+#zg-profiles .zg-save-btn[hidden] { display: none; }
+#zg-profiles .zg-save-btn:active { transform: scale(0.95); }
+#zg-profiles .zg-profile-empty {
+  grid-column: 1 / -1;
+  padding: 12px;
+  border-radius: 14px;
+  border: none;
+  font-size: 0.85em;
+  opacity: 0.8;
+}
+#zg-profiles .zg-profile-status.is-none i { color: rgba(255, 255, 255, 0.4); }
+#zg-profiles .zg-profile { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+
+/* ════════ 菜单收纳 ════════ */
+/* 菜单收纳：藏起来的项、底部的「更多 / 选择常用」、勾选模式 */
+#extensionsMenu .zg-tidy-hidden,
+#extensionsMenu .zg-tidy-options > .zg-tidy-hidden { display: none !important; }
+
+#extensionsMenu .zg-tidy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 2px 0;
+}
+#extensionsMenu .zg-tidy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 0.85em;
+  opacity: 0.85;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#extensionsMenu .zg-tidy-btn:active { transform: scale(0.96); }
+#extensionsMenu .zg-tidy-gear { margin-left: auto; }
+#extensionsMenu .zg-tidy-hint { background: none; opacity: 0.6; cursor: default; padding-left: 4px; }
+#extensionsMenu .zg-tidy-done { background: rgba(255, 255, 255, 0.9); color: #1c1c1c; opacity: 1; font-weight: 600; }
+
+/* 选择常用：每一项前面一个圆圈，勾上的是平时显示的 */
+#extensionsMenu .zg-tidy-pick {
+  position: relative;
+  padding-left: 30px !important;
+  cursor: pointer;
+}
+#extensionsMenu .zg-tidy-pick::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  margin-top: -8.5px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.06);
+  box-sizing: content-box;
+}
+#extensionsMenu .zg-tidy-pick.is-pinned::before {
+  border-color: #fff;
+  background: #fff;
+}
+#extensionsMenu .zg-tidy-pick.is-pinned::after {
+  content: '\f00c';
+  font-family: 'Font Awesome 6 Free';
+  font-weight: 900;
+  position: absolute;
+  left: 9.5px;
+  top: 50%;
+  margin-top: -7px;
+  font-size: 10px;
+  line-height: 14px;
+  color: #1c1c1c;
+}
+
+/* 魔法棒按钮换成箱子：平时是合上的箱子，菜单打开时是打开的箱子 */
+#extensionsMenuButton::before { content: '\f466'; } /* fa-box */
+#extensionsMenuButton.zg-box-open::before { content: '\f49e'; } /* fa-box-open */
+
+/* ☰ 菜单的内容已经放进箱子里，左边这个按钮就不要了 */
+#options_button { display: none !important; }
+
+/* 从 ☰ 搬过来的几项：竖着排，和其他项一样 */
+#extensionsMenu .zg-tidy-options { display: flex; flex-direction: column; }
+#extensionsMenu .zg-tidy-options > .zg-tidy-proxy:not(.zg-tidy-hidden) { display: flex !important; flex-direction: row; align-items: center; column-gap: 10px; padding: 5px; white-space: nowrap; cursor: pointer; }
+#extensionsMenu .zg-tidy-options { opacity: 1 !important; }

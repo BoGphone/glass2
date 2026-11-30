@@ -1,0 +1,11 @@
+{
+  "display_name": "醉梦·玻璃",
+  "loading_order": 900,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "啵叽",
+  "version": "1.0.0",
+  "homePage": "https://github.com/BoGphone/st-zuimeng-glass"
+}
