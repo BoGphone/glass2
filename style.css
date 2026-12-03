@@ -146,6 +146,12 @@ body.zg-tb-on #chat {
   mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
 }
 #zg-tb-stage.is-on { opacity: 1; }
+/* 局部模糊：只糊背景，在卡面之上、压暗层之下 */
+#zg-tb-edgeblur { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+:is(#zg-tb-edgeblur, .zg-tb-frame) > :is(.zg-eb-top, .zg-eb-bottom) { position: absolute; left: 0; right: 0; pointer-events: none; }
+:is(#zg-tb-edgeblur, .zg-tb-frame) > .zg-eb-top { top: 0; bottom: auto; }
+:is(#zg-tb-edgeblur, .zg-tb-frame) > .zg-eb-bottom { bottom: 0; top: auto; }
+:is(#zg-tb-edgeblur, .zg-tb-frame) > [hidden] { display: none; }
 :is(#zg-tb-stage, .zg-tb-frame-pic)::before,
 :is(#zg-tb-stage, .zg-tb-frame-pic)::after {
   content: '';
@@ -216,7 +222,7 @@ body.zg-tb-on #chat {
 #zg-tb-sheet button { -webkit-appearance: none; appearance: none; border: none; font: inherit; color: inherit; cursor: pointer; }
 .zg-tb-sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 6px; }
 .zg-tb-tabs { display: flex; gap: 4px; padding: 3px; border-radius: 14px; background: var(--zg-tb-soft); }
-.zg-tb-tabs button { padding: 6px 16px; border-radius: 11px; background: none; font-weight: 600; opacity: 0.75; }
+.zg-tb-tabs button { padding: 6px 9px; border-radius: 11px; background: none; font-weight: 600; opacity: 0.75; }
 .zg-tb-tabs button.is-on { background: rgba(255, 255, 255, 0.9); color: #1c1c1c; opacity: 1; }
 .zg-tb-close { width: 30px; height: 30px; border-radius: 50%; background: var(--zg-tb-soft); }
 .zg-tb-sheet-body {
@@ -232,6 +238,8 @@ body.zg-tb-on #chat {
 .zg-tb-sec { margin-top: 8px; font-size: 11px; letter-spacing: 0.16em; opacity: 0.6; font-weight: 600; }
 .zg-tb-hint { font-size: 11px; opacity: 0.6; }
 .zg-tb-group { display: flex; flex-direction: column; gap: 12px; padding: 12px; border-radius: 16px; background: var(--zg-tb-soft); }
+.zg-tb-group-head { display: flex; align-items: center; justify-content: space-between; }
+#zg-tb-sheet .zg-tb-linkbtn { background: none !important; color: inherit !important; border: none !important; padding: 2px 4px !important; font-size: 12px; opacity: 0.7; text-decoration: underline; text-underline-offset: 3px; }
 .zg-tb-slider { display: flex; flex-direction: column; gap: 6px; }
 .zg-tb-slider-head { display: flex; justify-content: space-between; opacity: 0.85; }
 .zg-tb-val { font-variant-numeric: tabular-nums; opacity: 0.7; }
@@ -240,18 +248,19 @@ body.zg-tb-on #chat {
 .zg-tb-textbtn { align-self: flex-start; padding: 7px 14px; border-radius: 999px; background: var(--zg-tb-soft); font-size: 12px; }
 .zg-tb-textbtn.is-primary { background: rgba(255, 255, 255, 0.9); color: #1c1c1c !important; font-weight: 600; }
 
-/* 字体预览：像一小段真实聊天，滚动下面的设置时一直钉在上面 */
+/* 字体预览：像一小段真实聊天，固定在设置区上面 */
 .zg-tb-preview {
-  position: sticky;
-  top: -6px;
-  z-index: 2;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
   padding: 12px 8px 14px;
   border-radius: 16px;
-  background: rgba(16, 16, 16, 0.6);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  background: var(--zg-tb-soft); /* 和下面的分区卡片一样的玻璃 */
   text-align: left;
 }
+/* 预览后面「挖空」：铺一张和屏幕一样大的背景，对齐到真实背景的位置 */
+.zg-tb-preview > .zg-tb-window { position: absolute; z-index: 0; border-radius: 0; aspect-ratio: auto; pointer-events: none; }
+.zg-tb-preview > :not(.zg-tb-window) { position: relative; z-index: 1; }
 .zg-tb-preview-name { font-size: 12px; font-weight: 600; opacity: 0.7; margin: 0 0 4px; }
 .zg-tb-preview-text p { margin: 0; }
 .zg-tb-preview q::before,
@@ -259,6 +268,7 @@ body.zg-tb-on #chat {
 .zg-tb-seg { display: flex; gap: 4px; padding: 3px; border-radius: 14px; background: var(--zg-tb-soft); }
 .zg-tb-seg button { flex: 1; padding: 7px 0; border-radius: 11px; background: none; font-weight: 600; opacity: 0.75; }
 .zg-tb-seg button.is-on { background: rgba(255, 255, 255, 0.9); color: #1c1c1c; opacity: 1; }
+.zg-tb-seg-wrap button { padding: 7px 2px; font-size: 13px; }
 .zg-tb-swatches { display: flex; gap: 10px; }
 .zg-tb-swatch { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; opacity: 0.85; cursor: pointer; }
 .zg-tb-swatch input[type='color'] {
@@ -328,6 +338,8 @@ body.zg-tb-on #chat {
   border-radius: 14px;
   background: #000;
   isolation: isolate;
+  /* overflow + border-radius doesn't clip a backdrop blur (局部模糊) inside; clip-path does */
+  clip-path: inset(0 round 14px);
 }
 .zg-tb-frame > div { position: absolute; top: 0; bottom: 0; }
 .zg-tb-frame-native { left: 0; right: 0; }
@@ -417,6 +429,38 @@ body.zg-tb-on #chat {
 
 /* 面板里每一块都保持自己的高度，不被挤扁（字体标签那一排之前被压成一条线） */
 .zg-tb-sheet-body > * { flex-shrink: 0; }
+
+/* 背景标签：预览钉在顶上，下面的分区可以折叠 */
+.zg-tb-sheet-pin { flex: none; padding: 6px 16px 4px; }
+.zg-tb-sheet-pin:empty { display: none; }
+.zg-tb-sheet-pin .zg-tb-frame { width: min(30%, 110px); }
+.zg-tb-fold { display: flex; flex-direction: column; gap: 8px; }
+.zg-tb-fold-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 11px 12px !important; border-radius: 14px; background: var(--zg-tb-soft) !important; text-align: left;
+}
+.zg-tb-fold-title { font-weight: 600; }
+.zg-tb-fold-sum { margin-left: auto; font-size: 12px; opacity: 0.6; }
+.zg-tb-fold-chev { font-size: 11px; opacity: 0.6; transition: transform 0.2s; }
+.zg-tb-fold.is-open .zg-tb-fold-chev { transform: rotate(180deg); }
+.zg-tb-fold-body { display: none; }
+.zg-tb-fold.is-open .zg-tb-fold-body { display: block; }
+/* 折叠栏展开后的内容不再套框：只有标题那一层是卡片，层级更清楚 */
+.zg-tb-fold-body > :is(.zg-tb-group, .zg-tb-form) { background: none !important; padding: 4px 12px 6px; border-radius: 0; }
+
+/* 正文颜色：一排常用色块 */
+.zg-tb-swatchrow { display: flex; gap: 12px; padding: 2px 0; }
+#zg-tb-sheet .zg-tb-sw { width: 30px; height: 30px; padding: 0 !important; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.55) !important; flex: none; }
+#zg-tb-sheet .zg-tb-sw.is-on { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* 局部模糊：拖「范围」时，预览框里标出模糊到哪里 */
+.zg-tb-frame > .zg-tb-rline { position: absolute; left: 0; right: 0; bottom: auto; height: 0; border-top: 1px dashed rgba(255, 255, 255, 0.95); box-shadow: 0 0 3px rgba(0, 0, 0, 0.6); opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 2; }
+.zg-tb-frame.show-range > .zg-tb-rline { opacity: 1; }
+.zg-tb-frame > .zg-tb-rline[hidden] { display: none; }
+
+/* 对话「颜色」标题上的一小条渐变 */
+.zg-tb-fold-bar { width: 42px; height: 8px; border-radius: 4px; margin-left: auto; flex: none; }
+.zg-tb-fold-bar + .zg-tb-fold-sum { margin-left: 8px; }
 
 
 /* ════════ API 方案 ════════ */

@@ -57,9 +57,19 @@ const DEFAULTS = {
   stages: {},
   fonts: DEFAULT_FONTS,
   activeFont: null,
-  color: { mode: 'gradient', g1: '#F8D748', g2: '#9EE684', g3: '#75FBFD', s: '#9EE684', glow: true, strength: 25 },
+  color: { mode: 'gradient', g1: '#F8D748', g2: '#9EE684', g3: '#75FBFD', s: '#9EE684', glow: true, strength: 25, italic: false, bold: false, line: 'none', lineColor: null, hl: '#ffe066', hlOpacity: 0, hlKind: 'half', glowColor: null },
   // OS (inner monologue): which marks count, and how it looks
-  os: { star: true, paren: false, color: '#c9d2e3', italic: true, opacity: 85 },
+  os: { star: true, paren: false, color: '#c9d2e3', italic: true, opacity: 85, bold: false, glow: true, strength: 0, line: 'none', lineColor: null, hl: '#ffe066', hlOpacity: 0, hlKind: 'half', glowColor: null },
+  // 正文: colour (null = the theme's white) and size in px (0 = the tavern's own font scale)
+  // shade: the shadow under it — 'dark' (a dark shadow), 'light' (a pale glow), 'none'
+  // auto: pick dark or white text from how bright the background is
+  body: { color: null, opacity: 95, size: 0, shade: 'dark', auto: false },
+  // 我的整套方案: saved sets of font + 正文 + 对话 + OS + 整体画面 / 局部模糊
+  looks: [],
+  // the settings in use the first time this version ran were saved as 默认方案1
+  looksSeeded: false,
+  // 局部模糊: blur only the background along the top and/or bottom edge
+  edge: { pos: 'none', height: 18, strength: 12, soft: 70 },
   // how dark the shadow under the body text is (0 = none); the theme's own is 80
   shadow: 80,
 };
@@ -164,10 +174,20 @@ function settings() {
   for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = structuredClone(v);
   // fill in missing fields without replacing the objects: the panels keep
   // references to them, and edits must land on the live settings
-  for (const key of ['color', 'os']) {
+  for (const key of ['color', 'os', 'body', 'edge']) {
     if (!s[key] || typeof s[key] !== 'object') s[key] = {};
     for (const [k, v] of Object.entries(DEFAULTS[key])) if (s[key][k] === undefined) s[key][k] = v;
   }
+  let moved = glowOff(s.color) | glowOff(s.os);
+  for (const o of Array.isArray(s.schemes) ? s.schemes : []) moved |= glowOff(o);
+  // per-card copies are gone: drop any that were saved
+  for (const k of ['bodyChar', 'bgChar', 'colorChar', 'osChar']) {
+    if (k in s) {
+      delete s[k];
+      moved = 1;
+    }
+  }
+  if (moved) ctx().saveSettingsDebounced();
   if (!Array.isArray(s.schemes)) {
     let fromRbTemplates = [];
     try {
@@ -199,6 +219,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0
 
 let root;
 let dimmer;
+let edgeBlur;
 let stage;
 let dynamicStyle;
 let sheet;
@@ -211,6 +232,23 @@ function currentChar() {
   if (c.groupId) return null;
   return c.characters?.[c.characterId] || null;
 }
+const charKey = () => currentChar()?.avatar || null;
+// The 正文 / 背景 / 对话 / OS settings in use. (Per-card copies were tried
+// and dropped: one shared set is simpler.)
+function bodyLook() {
+  const s = settings();
+  return { color: s.body.color, opacity: s.body.opacity, shade: s.body.shade, shadow: s.shadow, auto: s.body.auto };
+}
+function setLook(key, value) {
+  const s = settings();
+  if (key === 'shadow') s.shadow = value;
+  else s.body[key] = value;
+}
+const bgLook = () => settings();
+const dlgLook = () => settings().color;
+const osLook = () => settings().os;
+// 自动: whether the background behind the chat is light (null = not known yet)
+let bgLight = null;
 function stageKey() {
   const ch = currentChar();
   const orient = innerWidth > innerHeight ? 'land' : 'port';
@@ -296,12 +334,18 @@ function buildBackgroundLayers() {
   dimmer.id = 'zg-tb-dimmer';
   stage = el('div');
   stage.id = 'zg-tb-stage';
+  // sits between the pictures and the dimmer, so it blurs only the background
+  edgeBlur = el('div');
+  edgeBlur.id = 'zg-tb-edgeblur';
+  edgeBlur.innerHTML = '<div class="zg-eb-top"></div><div class="zg-eb-bottom"></div>';
   const form = document.getElementById('form_sheld');
   if (form?.parentNode) {
     form.parentNode.insertBefore(stage, form);
+    form.parentNode.insertBefore(edgeBlur, form);
     form.parentNode.insertBefore(dimmer, form);
   } else {
     document.body.prepend(dimmer);
+    document.body.prepend(edgeBlur);
     document.body.prepend(stage);
   }
 }
@@ -313,7 +357,9 @@ function buildBackgroundLayers() {
    out = (1 + a)·original − a·blurred. The radius is in screen px, so it
    strengthens outlines you can actually see; the preview frame gets its own
    copy with the radius shrunk to its size so both look alike. */
-const SHARPEN_RADIUS = 1.6; // px on screen
+// A small radius and a gentle curve keep it from looking hard: low values
+// only lift fine detail, and the strongest is about half the old push.
+const SHARPEN_RADIUS = 1.1; // px on screen
 function sharpenFilterId(amount, scale) {
   const id = scale < 1 ? 'zg-tb-sharpen-preview' : 'zg-tb-sharpen';
   let svg = document.getElementById('zg-tb-svg');
@@ -335,7 +381,7 @@ function sharpenFilterId(amount, scale) {
       '<feComposite in="SourceGraphic" in2="soft" operator="arithmetic" k1="0" k4="0"/>';
     svg.append(filter);
   }
-  const a = Math.min(20, Math.abs(amount)) * 0.12; // up to 2.4× the difference
+  const a = 1.3 * Math.pow(Math.min(20, Math.abs(amount)) / 20, 1.3); // gentle at first, up to 1.3× the difference
   filter.querySelector('feGaussianBlur').setAttribute('stdDeviation', String(Math.max(0.3, SHARPEN_RADIUS * scale).toFixed(2)));
   const composite = filter.querySelector('feComposite');
   composite.setAttribute('k2', (1 + a).toFixed(2));
@@ -352,13 +398,38 @@ const clarityLabel = (v) => (v > 0 ? `模糊 ${v}px` : v < 0 ? `锐化 ${-v}` : 
 
 function applyFilters() {
   const s = settings();
-  dimmer.style.opacity = String((1 - s.bright / 100).toFixed(2));
-  const blur = clarityFilter(s.blur);
+  const look = bgLook();
+  dimmer.style.opacity = String((1 - look.bright / 100).toFixed(2));
+  const blur = clarityFilter(look.blur);
   stage.style.filter = blur;
   const bg = document.getElementById('bg1') || document.getElementById('bg_custom');
   if (bg) bg.style.filter = blur;
+  paintEdgeBlur(edgeBlur, 1);
   scheduleStatusColor();
   updatePreview();
+}
+
+// 局部模糊: two strips with a backdrop blur, faded out toward the middle.
+// scale shrinks the blur for the small preview frame.
+function paintEdgeBlur(host, scale) {
+  if (!host) return;
+  const e = bgLook().edge;
+  const on = { top: e.pos === 'top' || e.pos === 'both', bottom: e.pos === 'bottom' || e.pos === 'both' };
+  for (const side of ['top', 'bottom']) {
+    const strip = host.querySelector(`.zg-eb-${side}`);
+    if (!strip) continue;
+    strip.hidden = !on[side];
+    if (!on[side]) continue;
+    const blur = `blur(${(e.strength * scale).toFixed(2)}px)`;
+    strip.style.height = `${e.height}%`;
+    strip.style.webkitBackdropFilter = blur;
+    strip.style.backdropFilter = blur;
+    // solid near the edge, fading to nothing toward the middle
+    const solid = 100 - e.soft;
+    const mask = `linear-gradient(${side === 'top' ? 'to bottom' : 'to top'}, #000 ${solid}%, transparent 100%)`;
+    strip.style.webkitMaskImage = mask;
+    strip.style.maskImage = mask;
+  }
 }
 
 /* A small frame in the 背景 tab, shaped like this screen, that mirrors what
@@ -368,15 +439,304 @@ let previewFrame = null;
 function buildPreview() {
   const frame = el('div', 'zg-tb-frame');
   frame.style.aspectRatio = `${innerWidth} / ${innerHeight}`;
-  frame.innerHTML = '<div class="zg-tb-frame-native"></div><div class="zg-tb-frame-pic"></div><div class="zg-tb-frame-dim"></div>';
+  frame.innerHTML = '<div class="zg-tb-frame-native"></div><div class="zg-tb-frame-pic"></div><div class="zg-eb-top"></div><div class="zg-eb-bottom"></div><div class="zg-tb-frame-dim"></div><i class="zg-tb-rline zg-tb-rline-top"></i><i class="zg-tb-rline zg-tb-rline-bottom"></i>';
   previewFrame = frame;
   setTimeout(updatePreview, 0);
   const wrap = el('div', 'zg-tb-frame-wrap');
   wrap.append(frame, el('div', 'zg-tb-hint', '预览 · 按你现在的屏幕比例'));
   return wrap;
 }
-function updatePreview() {
+// 我的整套方案: the font, 正文, 对话, OS and 整体画面 / 局部模糊 saved together
+// under a name, put back in one tap. (Card background positions stay per card.)
+function snapshotLook(name) {
+  const s = settings();
+  return {
+    name,
+    font: s.activeFont,
+    // name and family too: on another tavern the same font may have a different id
+    fontName: allFonts().find((f) => f.id === s.activeFont)?.name || null,
+    fontFamily: allFonts().find((f) => f.id === s.activeFont)?.family || null,
+    body: { ...s.body },
+    shadow: s.shadow,
+    color: structuredClone(s.color),
+    os: structuredClone(s.os),
+    bright: s.bright,
+    blur: s.blur,
+    edge: { ...s.edge },
+  };
+}
+function findLookFont(look) {
+  const fonts = allFonts();
+  const fam = (v) => String(v || '').split(',')[0].replace(/["']/g, '').trim().toLowerCase();
+  return (
+    fonts.find((f) => f.id === look.font) ||
+    (look.fontName && fonts.find((f) => f.id === `paws:${look.fontName}` || f.name === look.fontName)) ||
+    (look.fontFamily && fonts.find((f) => fam(f.family) === fam(look.fontFamily))) ||
+    null
+  );
+}
+function applySavedLook(look) {
+  const s = settings();
+  // copy into the live objects: the panels hold references to them
+  // the font by id, else by name or family; if this tavern doesn't have it, keep the current one
+  const font = findLookFont(look);
+  if (look.font === null) s.activeFont = null;
+  else if (font) s.activeFont = font.id;
+  Object.assign(s.body, look.body);
+  s.shadow = look.shadow;
+  Object.assign(s.color, look.color);
+  Object.assign(s.os, look.os);
+  s.bright = look.bright;
+  s.blur = look.blur;
+  Object.assign(s.edge, look.edge);
+  save();
+  applyFilters();
+  applyLook();
+  wrapAllOs();
+}
+function looksBox(redo) {
+  const s = settings();
+  const box = el('div', 'zg-tb-group');
+  const saveRow = el('div', 'zg-tb-saverow');
+  const nameIn = el('input', 'zg-tb-input');
+  nameIn.placeholder = '给现在这一套起个名字';
+  saveRow.append(
+    nameIn,
+    textButton('保存', () => {
+      const name = nameIn.value.trim() || `方案${s.looks.length + 1}`;
+      s.looks.unshift(snapshotLook(name));
+      save();
+      redo();
+      toastr.success(`已保存「${name}」`, '', { timeOut: 1200 });
+    }, 'is-primary'),
+  );
+  box.append(el('div', 'zg-tb-hint', '把字体、正文、对话、OS 和整体画面、局部模糊一起存下来，点一下全部换回去'), saveRow);
+  const list = el('div', 'zg-tb-schemes');
+  if (!s.looks.length) list.append(el('div', 'zg-tb-hint', '还没有保存的方案'));
+  s.looks.forEach((look, i) => {
+    const b = el('button', 'zg-tb-scheme');
+    b.type = 'button';
+    const font = findLookFont(look);
+    b.innerHTML = `<span class="zg-tb-scheme-bar"></span><span class="zg-tb-scheme-name">${esc(look.name)}</span><span class="zg-tb-font-sub">${esc(font ? font.name : '不改字体')}</span>`;
+    b.querySelector('.zg-tb-scheme-bar').style.background = gradient(look.color);
+    b.addEventListener('click', () => {
+      applySavedLook(look);
+      redo();
+      toastr.success(`已换成「${look.name}」`, '', { timeOut: 1200 });
+    });
+    onLongPress(b, () =>
+      actionMenu(look.name, [
+        [
+          '用现在的设置覆盖',
+          async () => {
+            const ok = await ctx().Popup.show.confirm('覆盖这个方案？', `「${look.name}」会换成现在的字体、颜色和画面设置。`);
+            if (!ok) return;
+            s.looks[s.looks.indexOf(look)] = snapshotLook(look.name);
+            save();
+            redo();
+          },
+        ],
+        [
+          i === 0 ? '已经在最前面' : '置顶',
+          () => {
+            if (i === 0) return;
+            s.looks.splice(s.looks.indexOf(look), 1);
+            s.looks.unshift(look);
+            save();
+            redo();
+          },
+        ],
+        [
+          '改名',
+          async () => {
+            const name = await askName('给这个方案改名', look.name);
+            if (!name) return;
+            look.name = name;
+            save();
+            redo();
+          },
+        ],
+        [
+          '删除',
+          async () => {
+            const ok = await ctx().Popup.show.confirm('删除这个方案？', `「${look.name}」会被删掉。`);
+            if (!ok) return;
+            s.looks.splice(s.looks.indexOf(look), 1);
+            save();
+            redo();
+          },
+          true,
+        ],
+      ]),
+    );
+    list.append(b);
+  });
+  box.append(list, el('div', 'zg-tb-hint', '点一下套用 · 长按可以覆盖、置顶、改名、删除'));
+  return box;
+}
+function renderLooksTab(body) {
+  body.replaceChildren();
+  body.append(previewBlock(PREVIEW_TEXT_OS), looksBox(() => renderLooksTab(body)));
+}
+// presets that come with a release (empty here; the public pack fills it in)
+const BUILT_IN_LOOKS = [
+  {
+    "name": "啵叽·仿阅读方案",
+    "font": "bj-309",
+    "body": {
+      "color": "#1c1c1c",
+      "opacity": 100,
+      "size": 14.5,
+      "shade": "dark",
+      "auto": false
+    },
+    "shadow": 0,
+    "color": {
+      "mode": "solid",
+      "g1": "#ffa8cb",
+      "g2": "#ffffff",
+      "g3": "#b0f4ff",
+      "s": "#000000",
+      "glow": true,
+      "strength": 0,
+      "italic": false,
+      "bold": false,
+      "line": "none",
+      "lineColor": null,
+      "hl": "#ffffff",
+      "hlOpacity": 0,
+      "hlKind": "full",
+      "glowColor": "#000000"
+    },
+    "os": {
+      "star": true,
+      "paren": false,
+      "color": "#000000",
+      "italic": true,
+      "opacity": 53,
+      "bold": false,
+      "glow": true,
+      "strength": 0,
+      "line": "none",
+      "lineColor": null,
+      "hl": "#ffe066",
+      "hlOpacity": 0,
+      "hlKind": "half",
+      "glowColor": null
+    },
+    "bright": 82,
+    "blur": 0,
+    "edge": {
+      "pos": "bottom",
+      "height": 42,
+      "strength": 9,
+      "soft": 14
+    },
+    "fontName": "京華老宋体",
+    "fontFamily": "KingHwaOldSong"
+  },
+  {
+    "name": "啵叽·默认方案",
+    "font": "bj-546",
+    "body": {
+      "color": "#ffffff",
+      "opacity": 100,
+      "size": 14.5,
+      "shade": "dark",
+      "auto": false
+    },
+    "shadow": 40,
+    "color": {
+      "mode": "gradient",
+      "g1": "#ffa8cb",
+      "g2": "#ffffff",
+      "g3": "#b0f4ff",
+      "s": "#e6aeae",
+      "glow": true,
+      "strength": 30,
+      "italic": false,
+      "bold": true,
+      "line": "none",
+      "lineColor": null,
+      "hl": "#ffffff",
+      "hlOpacity": 0,
+      "hlKind": "full",
+      "glowColor": null
+    },
+    "os": {
+      "star": true,
+      "paren": false,
+      "color": "#ffedb5",
+      "italic": true,
+      "opacity": 100,
+      "bold": false,
+      "glow": true,
+      "strength": 0,
+      "line": "none",
+      "lineColor": null,
+      "hl": "#ffe066",
+      "hlOpacity": 0,
+      "hlKind": "half",
+      "glowColor": null
+    },
+    "bright": 40,
+    "blur": -10,
+    "edge": {
+      "pos": "bottom",
+      "height": 42,
+      "strength": 9,
+      "soft": 14
+    },
+    "fontName": "昭源宋體",
+    "fontFamily": "Chiron Sung HK VF"
+  }
+];
+// the first time this version runs, what's set now becomes 默认方案1; then
+// any built-in presets not added before join the end of the list (each once,
+// so a deleted one stays deleted). Fonts and colour schemes are not touched.
+function seedLooks() {
+  const s = settings();
+  let changed = false;
+  if (!s.looksSeeded) {
+    if (!s.looks.length) s.looks.push(snapshotLook('默认方案1'));
+    s.looksSeeded = true;
+    changed = true;
+  }
+  if (!Array.isArray(s.looksAdded)) s.looksAdded = [];
+  for (const look of BUILT_IN_LOOKS) {
+    if (s.looksAdded.includes(look.name)) continue;
+    s.looksAdded.push(look.name);
+    if (!s.looks.some((l) => l.name === look.name)) s.looks.push(structuredClone(look));
+    changed = true;
+  }
+  if (changed) save();
+}
+
+// While 局部模糊's 范围 is being dragged: dashed lines in the preview frame
+// where the blur stops, gone a moment after letting go.
+let rangeTimer;
+function flashRange() {
   const frame = previewFrame;
+  if (!frame?.isConnected) return;
+  const e = bgLook().edge;
+  const top = frame.querySelector('.zg-tb-rline-top');
+  const bottom = frame.querySelector('.zg-tb-rline-bottom');
+  top.style.top = `${e.height}%`;
+  bottom.style.top = `${100 - e.height}%`;
+  top.hidden = !(e.pos === 'top' || e.pos === 'both');
+  bottom.hidden = !(e.pos === 'bottom' || e.pos === 'both');
+  frame.classList.add('show-range');
+  clearTimeout(rangeTimer);
+  rangeTimer = setTimeout(() => frame.classList.remove('show-range'), 1200);
+}
+function updatePreview() {
+  paintFrame(previewFrame);
+  paintWindow();
+}
+// Draws the background (tavern picture, card, edge blur, brightness) into a
+// frame. The 背景 tab's small frame is scaled down; the text previews use a
+// full-screen one shifted so it lines up with the real background behind.
+function paintFrame(frame) {
   if (!frame?.isConnected) return;
   const s = settings();
   const W = frame.clientWidth;
@@ -385,8 +745,9 @@ function updatePreview() {
   const scale = W / innerWidth;
   const native = frame.querySelector('.zg-tb-frame-native');
   const pic = frame.querySelector('.zg-tb-frame-pic');
-  frame.querySelector('.zg-tb-frame-dim').style.opacity = String((1 - s.bright / 100).toFixed(2));
-  const blur = clarityFilter(s.blur, scale);
+  const look = bgLook();
+  frame.querySelector('.zg-tb-frame-dim').style.opacity = String((1 - look.bright / 100).toFixed(2));
+  const blur = clarityFilter(look.blur, scale);
 
   // the tavern's own background, sized the same way it is on screen
   const bgEl = document.getElementById('bg_custom') || document.getElementById('bg1');
@@ -398,6 +759,7 @@ function updatePreview() {
     native.style.backgroundRepeat = cs.backgroundRepeat;
   }
   native.style.filter = blur;
+  paintEdgeBlur(frame, scale);
 
   // the card, at the same place and width as the real layer
   const on = stage.classList.contains('is-on');
@@ -535,7 +897,7 @@ function visibleBackgroundUrl() {
 function updateStatusColor() {
   const url = visibleBackgroundUrl();
   if (!url) return;
-  const bright = settings().bright / 100;
+  const bright = bgLook().bright / 100;
   const img = new Image();
   img.onload = () => {
     try {
@@ -562,6 +924,21 @@ function updateStatusColor() {
         document.head.append(meta);
       }
       meta.content = `rgb(${f(r)}, ${f(gg)}, ${f(b)})`;
+      // the whole picture, for 正文「自动」: light or dark behind the text?
+      g.clearRect(0, 0, 16, 2);
+      g.drawImage(img, 0, 0, 16, 2);
+      const all = g.getImageData(0, 0, 16, 2).data;
+      let lum = 0;
+      for (let i = 0; i < all.length; i += 4) lum += 0.2126 * all[i] + 0.7152 * all[i + 1] + 0.0722 * all[i + 2];
+      const light = (lum / (all.length / 4) / 255) * bright > 0.55;
+      if (light !== bgLight) {
+        bgLight = light;
+        if (bodyLook().auto) {
+          applyLook();
+          const body = sheet?.querySelector('.zg-tb-sheet-body');
+          if (body && !sheet.hidden && sheet.querySelector('[data-tab="body"].is-on')) renderBodyTab(body);
+        }
+      }
     } catch {
       /* cross-origin picture: keep the old colour */
     }
@@ -666,23 +1043,68 @@ function loadFontLink(font) {
 function gradient(c) {
   return c.mode === 'solid' ? c.s : `linear-gradient(90deg, ${c.g1} 0%, ${c.g2} 50%, ${c.g3} 100%)`;
 }
-function glowFilter(c) {
-  if (!c.glow || c.strength <= 0) return 'none';
-  const base = c.mode === 'solid' ? c.s : c.g2;
-  const p = c.strength;
-  return [
-    `drop-shadow(0 0 3px color-mix(in srgb, ${base} ${Math.min(100, Math.round(p * 1.3))}%, transparent))`,
-    `drop-shadow(0 0 8px color-mix(in srgb, ${base} ${Math.round(p)}%, transparent))`,
-    `drop-shadow(0 0 14px color-mix(in srgb, ${base} ${Math.round(p * 0.5)}%, transparent))`,
-  ].join(' ');
+// 光晕 has no on/off any more: strength 0 is off. Old settings that had it
+// switched off are turned into strength 0 the first time they're read.
+function glowOff(o) {
+  if (!o || o.glow !== false) return false;
+  o.glow = true;
+  o.strength = 0;
+  return true;
+}
+// 光晕: one soft glow ([x, y, blur, opacity %] per layer). Other kinds
+// (霓虹, 描边) were tried and dropped.
+function glowLayers(p) {
+  const pct = (v) => Math.max(0, Math.min(100, Math.round(v)));
+  return [[0, 0, 3, pct(p * 1.3)], [0, 0, 8, pct(p)], [0, 0, 14, pct(p * 0.5)]];
+}
+const mix = (color, pct) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
+// the colour of a dialogue / OS style's glow: its own, or the text's
+const dlgGlowColor = (c) => c.glowColor || (c.mode === 'solid' ? c.s : c.g2);
+function glowFilter(c, color = dlgGlowColor(c)) {
+  if (!(Number(c.strength) > 0)) return 'none';
+  return glowLayers(c.strength)
+    .map(([x, y, b, a]) => `drop-shadow(${x}px ${y}px ${b}px ${mix(color, a)})`)
+    .join(' ');
+}
+function glowShadow(t, color) {
+  if (!(Number(t.strength) > 0)) return 'none';
+  return glowLayers(t.strength)
+    .map(([x, y, b, a]) => `${x}px ${y}px ${b}px ${mix(color, a)}`)
+    .join(', ');
+}
+// underline kinds offered for 对话 / OS
+const LINES = [['none', '无'], ['solid', '直线'], ['wavy', '波浪'], ['dashed', '虚线'], ['dotted', '点点'], ['double', '双线']];
+function lineCss(line, color) {
+  if (!line || line === 'none' || !LINES.some(([k]) => k === line)) return 'text-decoration: none !important;';
+  return `text-decoration: underline ${line} ${color} !important; -webkit-text-decoration: underline ${line} ${color} !important;
+    text-decoration-thickness: ${line === 'double' ? '1px' : '1.5px'} !important; text-underline-offset: 0.25em !important;
+    text-decoration-skip-ink: none !important;`;
+}
+// 高光: a marker-pen band behind the text — the lower half, or the whole line
+function hlCss(t) {
+  const op = Number(t.hlOpacity) || 0;
+  if (op <= 0) return 'box-shadow: none !important;';
+  const band = t.hlKind === 'full' ? '1.4em' : '0.45em';
+  return `box-shadow: inset 0 -${band} 0 color-mix(in srgb, ${t.hl || '#ffe066'} ${op}%, transparent) !important;
+    -webkit-box-decoration-break: clone; box-decoration-break: clone;${t.hlKind === 'full' ? ' border-radius: 3px; padding: 0 2px;' : ''}`;
 }
 function applyLook() {
   const s = settings();
-  const c = s.color;
+  const c = dlgLook();
   const rules = [];
-  // body text shadow: the 醉梦·玻璃 theme reads --zg-text-shadow
-  const shade = Math.max(0, Math.min(100, Number(s.shadow) || 0));
-  const shadow = shade ? `0 1px 3px rgba(0, 0, 0, ${(shade / 100).toFixed(2)})` : 'none';
+  // 正文 colour and shadow: this card's own or the shared ones, or picked
+  // from the background in 自动. The 醉梦·玻璃 theme reads --zg-text / --zg-text-shadow.
+  const look = bodyLook();
+  let textColor = look.color;
+  let kind = look.shade || 'dark';
+  if (look.auto) {
+    textColor = bgLight ? '#1c1c1c' : '#ffffff';
+    kind = bgLight ? 'light' : 'dark';
+  }
+  const shade = Math.max(0, Math.min(100, Number(look.shadow) || 0)) / 100;
+  let shadow = 'none';
+  if (shade && kind === 'dark') shadow = `0 1px 3px rgba(0, 0, 0, ${shade.toFixed(2)})`;
+  if (shade && kind === 'light') shadow = `0 0 2px rgba(255, 255, 255, ${shade.toFixed(2)}), 0 0 7px rgba(255, 255, 255, ${(shade * 0.7).toFixed(2)})`;
   rules.push(`html:root { --zg-text-shadow: ${shadow}; }`);
   rules.push(`#zg-tb-sheet .zg-tb-preview p { text-shadow: var(--zg-text-shadow) !important; }`);
   // dialogue: the <q> the tavern wraps quotes in, plus the old regex spans
@@ -691,7 +1113,23 @@ function applyLook() {
     -webkit-background-clip: text !important; background-clip: text !important;
     color: transparent !important; -webkit-text-fill-color: transparent !important;
     filter: ${glowFilter(c)} !important; text-shadow: none !important;
+    ${c.italic ? 'font-style: italic !important;' : ''}${c.bold ? 'font-weight: 700 !important;' : ''}
+    ${lineCss(c.line, c.lineColor || (c.mode === 'solid' ? c.s : c.g2))}
+    ${hlCss(c)}
   }`);
+  // once a quote has its inner <span class="zg-q">, the colours and glow move there
+  rules.push(`#chat .mes_text q:has(> .zg-q), #zg-tb-sheet .zg-tb-preview q:has(> .zg-q) { background: none !important; filter: none !important; }
+  #chat .mes_text q > .zg-q, #zg-tb-sheet .zg-tb-preview q > .zg-q {
+    background: ${gradient(c)} !important;
+    -webkit-background-clip: text !important; background-clip: text !important;
+    color: transparent !important; -webkit-text-fill-color: transparent !important;
+    filter: ${glowFilter(c)} !important; text-shadow: none !important;
+  }`);
+  // 正文: colour and size, for the chat text and the previews in this panel
+  const b = s.body;
+  const bodySel = '#chat .mes_text, #zg-tb-sheet .zg-tb-preview-text';
+  if (textColor) rules.push(`html:root { --zg-text: color-mix(in srgb, ${textColor} ${look.opacity}%, transparent); } #zg-tb-sheet .zg-tb-preview-text { color: var(--zg-text) !important; }`);
+  if (b.size > 0) rules.push(`${bodySel} { font-size: ${b.size}px !important; }`);
   rules.push(`#chat .mes_text q * { -webkit-text-fill-color: transparent !important; }`);
   // one font for the whole tavern (menus, panels, chat, input), icons and code
   // excepted; "html body" outranks 毛球点心铺's own global font rule
@@ -718,16 +1156,19 @@ function applyLook() {
     rules.push(`html body, html body *${notIcon}, html body #send_textarea::placeholder { font-family: ${fam} !important; }`);
   }
   // OS: *星号* (the tavern turns it into <em>) and/or （全角括号） (wrapped below)
-  const os = s.os;
+  const os = osLook();
   const osTargets = [];
-  if (os.star) osTargets.push('#chat .mes_text em:not(q *)', '#zg-tb-sheet .zg-tb-preview em');
-  if (os.paren) osTargets.push('#chat .mes_text .zg-os', '#zg-tb-sheet .zg-tb-preview .zg-os');
+  if (os.star) osTargets.push('html body #chat .mes .mes_text em:not(q *):not(#zg-none)', '#zg-tb-sheet .zg-tb-preview em');
+  if (os.paren) osTargets.push('html body #chat .mes .mes_text .zg-os:not(#zg-none)', '#zg-tb-sheet .zg-tb-preview .zg-os');
   if (osTargets.length) {
     rules.push(`${osTargets.join(', ')} {
       color: ${os.color} !important; -webkit-text-fill-color: ${os.color} !important;
       font-style: ${os.italic ? 'italic' : 'normal'} !important;
+      ${os.bold ? 'font-weight: 700 !important;' : ''}
       opacity: ${os.opacity / 100} !important;
-      border: none !important; text-decoration: none !important;
+      filter: none !important; text-shadow: ${glowShadow(os, os.glowColor || os.color)} !important;
+      border: none !important; ${lineCss(os.line, os.lineColor || os.color)}
+      ${hlCss(os)}
     }`);
   }
   dynamicStyle.textContent = rules.join('\n');
@@ -766,12 +1207,27 @@ function wrapOs(container) {
     node.replaceWith(frag);
   }
 }
+// Each quote gets its words wrapped in <span class="zg-q">: the dialogue colour
+// and glow go on that span, the 高光 band on the <q>, so the glow never
+// outlines the band.
+function wrapQuotes(container) {
+  for (const q of container.querySelectorAll('q')) {
+    if (q.childNodes.length === 1 && q.firstElementChild?.classList.contains('zg-q')) continue;
+    const span = document.createElement('span');
+    span.className = 'zg-q';
+    span.append(...q.childNodes);
+    q.append(span);
+  }
+}
 let osTimer;
 function wrapAllOs() {
   clearTimeout(osTimer);
   osTimer = setTimeout(() => {
-    if (!settings().os.paren) return;
-    document.querySelectorAll('#chat .mes_text').forEach(wrapOs);
+    const paren = osLook().paren;
+    document.querySelectorAll('#chat .mes_text').forEach((m) => {
+      wrapQuotes(m);
+      if (paren) wrapOs(m);
+    });
   }, 150);
 }
 
@@ -885,8 +1341,10 @@ function colorPicker(get, set) {
   const head = el('div', 'zg-tb-picker-head');
   const swatch = el('span', 'zg-tb-picker-swatch');
   const hex = el('input', 'zg-tb-input zg-tb-picker-hex');
-  hex.maxLength = 7;
   hex.spellcheck = false;
+  hex.autocapitalize = 'off';
+  hex.setAttribute('autocomplete', 'off');
+  hex.enterKeyHint = 'done';
   head.append(swatch, hex);
   const row = (label, max) => {
     const r = el('label', 'zg-tb-picker-row');
@@ -901,8 +1359,10 @@ function colorPicker(get, set) {
   const H = row('色相', 360);
   const S = row('饱和度', 100);
   const V = row('明度', 100);
+  // the colour as typed; sliders clear it
+  let exact = null;
   const paint = () => {
-    const cur = hsvToHex(hsv);
+    const cur = exact || hsvToHex(hsv);
     swatch.style.background = cur;
     if (document.activeElement !== hex) hex.value = cur.toUpperCase();
     H.input.value = String(hsv.h);
@@ -913,6 +1373,7 @@ function colorPicker(get, set) {
     V.input.style.setProperty('--track', `linear-gradient(90deg, #000, ${hsvToHex({ h: hsv.h, s: hsv.s, v: 100 })})`);
   };
   const push = () => {
+    exact = null;
     set(hsvToHex(hsv));
     paint();
   };
@@ -928,18 +1389,38 @@ function colorPicker(get, set) {
     hsv.v = Number(V.input.value);
     push();
   });
+  // A typed or pasted colour applies as soon as it is complete, exactly as
+  // typed (not rounded through the sliders). Tapping the box selects it, so
+  // typing replaces the old colour instead of being cut off at 7 characters.
+  // If the old code wasn't replaced, the newest six digits win.
+  const digits = () => hex.value.replace(/[^0-9a-f]/gi, '').toLowerCase();
+  const take = (x) => {
+    exact = `#${x}`;
+    hsv = hexToHsv(exact);
+    set(exact);
+  };
+  hex.addEventListener('focus', () => setTimeout(() => hex.select(), 0));
+  hex.addEventListener('input', () => {
+    const d = digits();
+    if (d.length !== 6) return;
+    take(d);
+    paint();
+  });
   hex.addEventListener('change', () => {
-    const m = /^#?([0-9a-f]{6})$/i.exec(hex.value.trim());
-    if (!m) return paint();
-    hsv = hexToHsv(`#${m[1]}`);
-    push();
+    const d = digits();
+    if (d.length >= 6) take(d.slice(-6));
+    else if (d.length === 3) take(d.split('').map((c) => c + c).join(''));
+    hex.blur();
+    paint();
   });
   wrap.append(head, H.r, S.r, V.r);
   wrap.refresh = () => {
+    const g = String(get() || '');
+    exact = /^#[0-9a-f]{6}$/i.test(g) ? g.toLowerCase() : null;
     hsv = hexToHsv(get());
     paint();
   };
-  paint();
+  wrap.refresh();
   return wrap;
 }
 
@@ -989,25 +1470,80 @@ function textButton(label, onClick, extra = '') {
 function renderBackgroundTab(body) {
   const s = settings();
   body.replaceChildren();
-  body.append(
-    slider('空间亮度', 0, 100, 1, s.bright, '%', (v) => {
-      s.bright = v;
+  const redo = () => renderBackgroundTab(body);
+
+  // 1. preview: sits above the scrolling part, so it never scrolls away
+  const slot = sheet.querySelector('.zg-tb-sheet-pin');
+  slot.replaceChildren(buildPreview());
+
+  const t = s;
+
+  // 2. the whole picture
+  const look = el('div', 'zg-tb-group');
+  look.append(
+    slider('空间亮度', 0, 100, 1, t.bright, '%', (v) => {
+      t.bright = v;
       applyFilters();
       save();
     }),
-    centered(slider('背景模糊 / 锐化', -20, 20, 1, s.blur, clarityLabel, (v) => {
-      s.blur = v;
+    centered(slider('整体模糊 / 锐化', -20, 20, 1, t.blur, clarityLabel, (v) => {
+      t.blur = v;
       applyFilters();
       save();
     })),
-    buildPreview(),
+  );
+  body.append(fold('整体画面', `亮度 ${t.bright}% · ${clarityLabel(t.blur)}`, look));
+
+  // 3. 局部模糊: only the background, along the top / bottom edge
+  const e = t.edge;
+  const seg = el('div', 'zg-tb-seg');
+  for (const [pos, label] of [['none', '关'], ['top', '上'], ['bottom', '下'], ['both', '上下']]) {
+    const btn = el('button', e.pos === pos ? 'is-on' : '', label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      e.pos = pos;
+      save();
+      applyFilters();
+      redo();
+      if (pos !== 'none') setTimeout(flashRange, 50);
+    });
+    seg.append(btn);
+  }
+  const edgeBox = el('div', 'zg-tb-group');
+  edgeBox.append(seg);
+  if (e.pos !== 'none') {
+    const edge = el('div', 'zg-tb-group');
+    const set = (key) => (v) => {
+      e[key] = v;
+      applyFilters();
+      save();
+    };
+    edge.append(
+      slider('范围', 5, 50, 1, e.height, '%', (v) => {
+        set('height')(v);
+        flashRange();
+      }),
+      slider('强度', 1, 30, 1, e.strength, 'px', set('strength')),
+      slider('过渡', 0, 100, 1, e.soft, '%', set('soft')),
+      el('div', 'zg-tb-hint', '范围：从屏幕边缘往里糊多高 · 过渡：越往右，模糊和清楚的交界越柔和'),
+    );
+    edgeBox.append(...edge.childNodes);
+  }
+  edgeBox.append(el('div', 'zg-tb-hint', '只糊背景图，聊天文字不受影响'));
+  const edgeName = { none: '关', top: '上', bottom: '下', both: '上下' }[e.pos] || '关';
+  body.append(fold('局部模糊', edgeName, edgeBox));
+
+  // 4. the character card as the background
+  const cardBox = el('div', 'zg-tb-group');
+  cardBox.append(
     check('用角色卡面做背景', s.stageOn, (on) => {
       s.stageOn = on;
       save();
       applyStage();
-      renderBackgroundTab(body);
+      redo();
     }),
   );
+  body.append(fold('角色卡面背景', s.stageOn ? '开' : '关', cardBox));
   if (!s.stageOn) return;
   const key = stageKey();
   const tune = Object.assign({}, STAGE_DEFAULT, s.stages[key]);
@@ -1017,22 +1553,44 @@ function renderBackgroundTab(body) {
     save();
     applyStage();
   };
-  const box = el('div', 'zg-tb-group');
-  box.append(
-    el('div', 'zg-tb-hint', `${currentChar() ? '当前角色' : '默认'} · ${key.endsWith(':land') ? '横屏' : '竖屏'}`),
-    check('铺满全屏', tune.full, (on) => put({ full: on })),
-    check('完整显示（两侧模糊填充）', tune.contain, (on) => put({ contain: on })),
+  const head = el('div', 'zg-tb-group-head');
+  const reset = el('button', 'zg-tb-linkbtn', '重置');
+  reset.type = 'button';
+  reset.addEventListener('click', () => {
+    delete s.stages[key];
+    save();
+    applyStage();
+    redo();
+  });
+  head.append(el('div', 'zg-tb-hint', `${currentChar() ? '当前角色' : '默认'} · ${key.endsWith(':land') ? '横屏' : '竖屏'}`), reset);
+  cardBox.append(
+    head,
+    check('宽度铺满整个屏幕', tune.full, (on) => put({ full: on })),
+    check('完整显示整张图（空出来的地方模糊填充）', tune.contain, (on) => put({ contain: on })),
     slider('缩放', 100, 300, 1, tune.zoom, '%', (v) => put({ zoom: v })),
     slider('左右位置', 0, 100, 1, tune.x, '%', (v) => put({ x: v })),
     slider('上下位置', 0, 100, 1, tune.y, '%', (v) => put({ y: v })),
-    textButton('重置卡面范围', () => {
-      delete s.stages[key];
-      save();
-      applyStage();
-      renderBackgroundTab(body);
-    }),
   );
-  body.append(box);
+}
+
+// A section that folds: tap the title to open it. One is open at a time in
+// each tab, so things fit under the pinned preview. Which one is open is
+// remembered per tab while the panel is in use.
+const foldOpen = { bg: '整体画面', body: '正文颜色', font: '', dlg: '颜色', os: '颜色' };
+function fold(title, summary, content, tab = 'bg') {
+  const wrap = el('div', `zg-tb-fold${foldOpen[tab] === title ? ' is-open' : ''}`);
+  const head = el('button', 'zg-tb-fold-head');
+  head.type = 'button';
+  head.innerHTML = `<span class="zg-tb-fold-title">${esc(title)}</span><span class="zg-tb-fold-sum">${esc(summary)}</span><i class="fa-solid fa-chevron-down zg-tb-fold-chev"></i>`;
+  head.addEventListener('click', () => {
+    const open = !wrap.classList.contains('is-open');
+    foldOpen[tab] = open ? title : '';
+    wrap.parentElement?.querySelectorAll(':scope > .zg-tb-fold').forEach((f) => f.classList.toggle('is-open', f === wrap && open));
+  });
+  const inner = el('div', 'zg-tb-fold-body');
+  inner.append(content);
+  wrap.append(head, inner);
+  return wrap;
 }
 
 // The preview looks like a bit of chat at the real size, with the same font,
@@ -1057,7 +1615,7 @@ function renderFontTab(body) {
   body.replaceChildren();
 
   // preview: a bit of chat at the real size
-  body.append(previewBlock('<p>　　窗外的雨停了，路灯把积水照成一小片碎金。她抬起头，<q>“这是一句预览台词，看看字好不好读。”</q>然后把杯子推了过去。</p>'));
+  body.append(previewBlock(PREVIEW_TEXT));
 
   // font library: 毛球点心铺's fonts + your own, with search and tag filter
   const fonts = allFonts();
@@ -1223,7 +1781,6 @@ function renderFontTab(body) {
   }
 
   // add your own font
-  body.append(el('div', 'zg-tb-sec', '添加自己的字体'));
   const form = el('div', 'zg-tb-form');
   const nameIn = el('input');
   nameIn.placeholder = '显示名称，例如：霞鹜文楷';
@@ -1249,24 +1806,55 @@ function renderFontTab(body) {
       renderFontTab(body);
     }, 'is-primary'),
   );
-  body.append(form);
+  body.append(fold('添加自己的字体', '', form, 'font'));
 }
 
 // a small piece of chat at the real size, used by the 字体 / 对话 / OS tabs
+// the same few lines in every text preview; the OS one marks a sentence as OS
+const PREVIEW_TEXT = '<p>　　我想成为你的归宿，你永不离开的地方。但爱并非一个地点，而是一个方向。它是一个动词，而非名词。<q><span class="zg-q">“那是一场无尽的生成之旅”</span></q></p>';
+const PREVIEW_TEXT_OS = '<p>　　我想成为你的归宿，你永不离开的地方。但爱并非一个地点，而是一个方向。<em>它是一个动词，而非名词。</em><q><span class="zg-q">“那是一场无尽的生成之旅”</span></q></p>';
+// It sits above the scrolling part of the panel, on plain glass.
+let previewWindow = null;
 function previewBlock(html) {
   const preview = el('div', 'zg-tb-preview');
   preview.innerHTML = `<div class="zg-tb-preview-name">${esc(ctx().name2 || '角色')}</div><div class="zg-tb-preview-text">${html}</div>`;
-  setTimeout(updateFontPreview, 0);
-  return preview;
+  previewWindow = preview.querySelector('.zg-tb-window');
+  const slot = sheet?.querySelector('.zg-tb-sheet-pin');
+  if (slot) slot.replaceChildren(preview);
+  setTimeout(() => {
+    updateFontPreview();
+    paintWindow();
+  }, 0);
+  // the panel opens with a slide: line the window up again once it has settled
+  setTimeout(paintWindow, 400);
+  return slot ? document.createDocumentFragment() : preview;
+}
+function paintWindow() {
+  const win = previewWindow;
+  if (!win?.isConnected) return;
+  const r = win.parentElement.getBoundingClientRect();
+  win.style.left = `${-r.left}px`;
+  win.style.top = `${-r.top}px`;
+  win.style.width = `${innerWidth}px`;
+  win.style.height = `${innerHeight}px`;
+  paintFrame(win);
 }
 
 let dialogueSlot = 'g1';
+const lineName = (k) => (LINES.find(([x]) => x === k) || LINES[0])[1];
+function styleSum(t) {
+  return [t.italic ? '斜体' : '正体', t.bold ? '加粗' : '', t.line && t.line !== 'none' ? `${lineName(t.line)}线` : '', t.hlOpacity > 0 ? '高光' : ''].filter(Boolean).join(' · ');
+}
+
 function renderDialogueTab(body) {
   const s = settings();
   const c = s.color;
+  const redo = () => renderDialogueTab(body);
   body.replaceChildren();
-  body.append(previewBlock('<p>　　她把杯子推过去，<q>“这是一句对话，看看颜色好不好看。”</q>然后笑了。</p>'));
-  body.append(el('div', 'zg-tb-sec', '对话颜色'));
+  body.append(previewBlock(PREVIEW_TEXT));
+
+  // 颜色
+  const colorBox = el('div', 'zg-tb-group');
   const seg = el('div', 'zg-tb-seg');
   for (const [mode, label] of [['gradient', '三色渐变'], ['solid', '纯色']]) {
     const btn = el('button', c.mode === mode ? 'is-on' : '', label);
@@ -1276,17 +1864,19 @@ function renderDialogueTab(body) {
       dialogueSlot = mode === 'solid' ? 's' : 'g1';
       save();
       applyLook();
-      renderDialogueTab(body);
+      redo();
     });
     seg.append(btn);
   }
-
   // which colour the picker edits
   const slots = c.mode === 'solid' ? [['s', '颜色']] : [['g1', '起点'], ['g2', '中间'], ['g3', '终点']];
   if (!slots.some(([k]) => k === dialogueSlot)) dialogueSlot = slots[0][0];
   const slotRow = el('div', 'zg-tb-slots');
-  const paintSlots = () =>
+  const bar = el('span', 'zg-tb-fold-bar');
+  const paintSlots = () => {
     slotRow.querySelectorAll('.zg-tb-slot').forEach((b) => (b.querySelector('.zg-tb-slot-sw').style.background = c[b.dataset.k]));
+    bar.style.background = gradient(c);
+  };
   const picker = colorPicker(
     () => c[dialogueSlot],
     (hex) => {
@@ -1309,31 +1899,56 @@ function renderDialogueTab(body) {
     slotRow.append(b);
   }
   paintSlots();
-  body.append(
-    seg,
-    slotRow,
-    picker,
-    check('光晕', c.glow, (on) => {
-      c.glow = on;
-      save();
-      applyLook();
-    }),
+  colorBox.append(seg, slotRow, picker);
+  const colorFold = fold('颜色', (c.mode === 'solid' ? '纯色' : '三色渐变'), colorBox, 'dlg');
+  colorFold.querySelector('.zg-tb-fold-sum').before(bar); // a little strip of the colours on the title
+  body.append(colorFold);
+
+  // 光晕
+  const glowBox = el('div', 'zg-tb-group');
+  glowBox.append(
     slider('光晕强度', 0, 100, 1, c.strength, '', (v) => {
+      const was = c.strength > 0;
       c.strength = v;
       applyLook();
       save();
+      if (was !== v > 0) return redo();
+      const sum = glowBox.closest('.zg-tb-fold')?.querySelector('.zg-tb-fold-sum');
+      if (sum) sum.textContent = v > 0 ? String(v) : '关';
     }),
-    el('div', 'zg-tb-sec', '正文阴影'),
-    slider('阴影浓淡', 0, 100, 1, s.shadow, '%', (v) => {
-      s.shadow = v;
-      applyLook();
-      save();
-    }),
-    el('div', 'zg-tb-hint', '正文字下面那层深色影子：越往左越浅，0 是没有阴影'),
+    el('div', 'zg-tb-hint', '拉到 0 就是不发光'),
   );
+  if (c.strength > 0) {
+    glowBox.append(
+      check('光晕和文字同色', !c.glowColor, (on) => {
+        c.glowColor = on ? null : (c.mode === "solid" ? c.s : c.g2);
+        save();
+        applyLook();
+        redo();
+      }),
+    );
+    if (c.glowColor) {
+      glowBox.append(
+        colorPicker(
+          () => c.glowColor,
+          (hex) => {
+            c.glowColor = hex;
+            applyLook();
+            save();
+          },
+        ),
+      );
+    }
+  }
+  body.append(fold('光晕', c.strength > 0 ? String(c.strength) : '关', glowBox, 'dlg'));
+
+  // 字形与下划线
+  const styleBox = el('div', 'zg-tb-group');
+  styleBox.append(...styleControls(c, redo, () => (c.mode === 'solid' ? c.s : c.g2)));
+  body.append(fold('样式', styleSum(c), styleBox, 'dlg'));
 
   // saved colour schemes
-  body.append(el('div', 'zg-tb-sec', '我的配色方案'));
+  const schemeBox = el('div', 'zg-tb-group');
   const saveRow = el('div', 'zg-tb-saverow');
   const nameIn = el('input', 'zg-tb-input');
   nameIn.placeholder = '给现在的配色起个名字';
@@ -1341,13 +1956,13 @@ function renderDialogueTab(body) {
     nameIn,
     textButton('保存', () => {
       const name = nameIn.value.trim() || `方案${s.schemes.length + 1}`;
-      s.schemes.unshift({ name, mode: c.mode, g1: c.g1, g2: c.g2, g3: c.g3, s: c.s, glow: c.glow, strength: c.strength });
+      s.schemes.unshift({ name, mode: c.mode, g1: c.g1, g2: c.g2, g3: c.g3, s: c.s, glow: true, strength: c.strength, glowColor: c.glowColor });
       save();
-      renderDialogueTab(body);
+      redo();
       toastr.success(`已保存「${name}」`, '', { timeOut: 1200 });
     }, 'is-primary'),
   );
-  body.append(saveRow);
+  schemeBox.append(saveRow);
   const list = el('div', 'zg-tb-schemes');
   if (!s.schemes.length) list.append(el('div', 'zg-tb-hint', '还没有保存的方案'));
   s.schemes.forEach((scheme, i) => {
@@ -1357,10 +1972,11 @@ function renderDialogueTab(body) {
     b.querySelector('.zg-tb-scheme-bar').style.background = gradient(scheme);
     b.addEventListener('click', () => {
       Object.assign(c, { mode: scheme.mode, g1: scheme.g1, g2: scheme.g2, g3: scheme.g3, s: scheme.s });
-      if (scheme.glow !== undefined) Object.assign(c, { glow: scheme.glow, strength: scheme.strength });
+      if (scheme.strength !== undefined) Object.assign(c, { glow: true, strength: scheme.glow === false ? 0 : scheme.strength });
+      if ('glowColor' in scheme) c.glowColor = scheme.glowColor ?? null;
       save();
       applyLook();
-      renderDialogueTab(body);
+      redo();
       toastr.success(`已换成「${scheme.name}」`, '', { timeOut: 1200 });
     });
     onLongPress(b, () =>
@@ -1372,7 +1988,7 @@ function renderDialogueTab(body) {
             s.schemes.splice(i, 1);
             s.schemes.unshift(scheme);
             save();
-            renderDialogueTab(body);
+            redo();
           },
         ],
         [
@@ -1382,7 +1998,7 @@ function renderDialogueTab(body) {
             if (!name) return;
             scheme.name = name;
             save();
-            renderDialogueTab(body);
+            redo();
           },
         ],
         [
@@ -1392,7 +2008,7 @@ function renderDialogueTab(body) {
             if (!ok) return;
             s.schemes.splice(s.schemes.indexOf(scheme), 1);
             save();
-            renderDialogueTab(body);
+            redo();
           },
           true,
         ],
@@ -1400,49 +2016,359 @@ function renderDialogueTab(body) {
     );
     list.append(b);
   });
-  body.append(list, el('div', 'zg-tb-hint', '点一下套用 · 长按可以置顶、改名、删除'));
+  schemeBox.append(list, el('div', 'zg-tb-hint', '点一下套用 · 长按可以置顶、改名、删除'));
+  body.append(fold('我的配色方案', `${s.schemes.length} 个`, schemeBox, 'dlg'));
 }
 
+// one-tap colours for OS
+const OS_SWATCHES = [['#c9d2e3', '雾蓝'], ['#d9c8f0', '淡紫'], ['#f3c7d3', '淡粉'], ['#f0dfae', '浅金'], ['#bdbdbd', '灰']];
 function renderOsTab(body) {
-  const os = settings().os;
+  const s = settings();
+  const os = s.os;
+  const redo = () => renderOsTab(body);
   body.replaceChildren();
-  const preview = previewBlock(
-    '<p>　　她把杯子推过去，<em>他今天怎么这么安静。</em>然后笑了，<span class="zg-os">（其实我早就想问了）</span>又低头喝了口茶。</p>',
-  );
-  body.append(preview, el('div', 'zg-tb-sec', '哪些算 OS'));
+  body.append(previewBlock(PREVIEW_TEXT_OS));
   const refresh = () => {
     save();
     applyLook();
     wrapAllOs();
   };
-  body.append(
+
+  // 哪些算 OS
+  const whichBox = el('div', 'zg-tb-group');
+  whichBox.append(
     check('*星号包起来的*（酒馆会显示成斜体）', os.star, (on) => {
       os.star = on;
       refresh();
+      redo();
     }),
     check('（全角括号里的）', os.paren, (on) => {
       os.paren = on;
       refresh();
+      redo();
     }),
-    el('div', 'zg-tb-sec', 'OS 的颜色'),
+  );
+  const which = [os.star ? '星号' : '', os.paren ? '括号' : ''].filter(Boolean).join(' · ') || '都不算';
+  body.append(fold('哪些算 OS', which, whichBox, 'os'));
+
+  // 颜色
+  const colorBox = el('div', 'zg-tb-group');
+  const swatches = el('div', 'zg-tb-swatchrow');
+  for (const [hex, name] of OS_SWATCHES) {
+    const sw = el('button', `zg-tb-sw${(os.color || '').toLowerCase() === hex ? ' is-on' : ''}`);
+    sw.type = 'button';
+    sw.title = name;
+    sw.style.background = hex;
+    sw.addEventListener('click', () => {
+      os.color = hex;
+      save();
+      applyLook();
+      redo();
+    });
+    swatches.append(sw);
+  }
+  colorBox.append(
+    swatches,
     colorPicker(
       () => os.color,
       (hex) => {
         os.color = hex;
         applyLook();
         save();
+        const sum = colorBox.closest('.zg-tb-fold')?.querySelector('.zg-tb-fold-sum');
+        if (sum) sum.textContent = hex.toUpperCase();
+        swatches.querySelectorAll('.zg-tb-sw').forEach((x) => x.classList.remove('is-on'));
       },
     ),
-    check('斜体', os.italic, (on) => {
-      os.italic = on;
-      refresh();
-    }),
     slider('浓淡', 30, 100, 1, os.opacity, '%', (v) => {
       os.opacity = v;
       applyLook();
       save();
     }),
   );
+  body.append(fold('颜色', String(os.color).toUpperCase(), colorBox, 'os'));
+
+  // 光晕
+  const glowBox = el('div', 'zg-tb-group');
+  glowBox.append(
+    slider('光晕强度', 0, 100, 1, os.strength, '', (v) => {
+      const was = os.strength > 0;
+      os.strength = v;
+      applyLook();
+      save();
+      if (was !== v > 0) return redo();
+      const sum = glowBox.closest('.zg-tb-fold')?.querySelector('.zg-tb-fold-sum');
+      if (sum) sum.textContent = v > 0 ? String(v) : '关';
+    }),
+    el('div', 'zg-tb-hint', '拉到 0 就是不发光'),
+  );
+  if (os.strength > 0) {
+    glowBox.append(
+      check('光晕和文字同色', !os.glowColor, (on) => {
+        os.glowColor = on ? null : os.color;
+        save();
+        applyLook();
+        redo();
+      }),
+    );
+    if (os.glowColor) {
+      glowBox.append(
+        colorPicker(
+          () => os.glowColor,
+          (hex) => {
+            os.glowColor = hex;
+            applyLook();
+            save();
+          },
+        ),
+      );
+    }
+  }
+  body.append(fold('光晕', os.strength > 0 ? String(os.strength) : '关', glowBox, 'os'));
+
+  // 字形与下划线
+  const styleBox = el('div', 'zg-tb-group');
+  styleBox.append(...styleControls(os, redo, () => os.color));
+  body.append(fold('样式', styleSum(os), styleBox, 'os'));
+}
+
+const HL_SWATCHES = [['#ffe066', '柠檬黄'], ['#ffb3c7', '樱花粉'], ['#a8d8ff', '天空蓝'], ['#b8f0c0', '薄荷绿'], ['#d6c2ff', '薰衣草']];
+// 斜体 / 加粗 / 下划线 / 高光, shared by the 对话 and OS tabs
+function styleControls(target, redo = () => {}, textColor = () => '#ffffff') {
+  const lines = el('div', 'zg-tb-seg zg-tb-seg-wrap');
+  for (const [k, label] of LINES) {
+    const btn = el('button', (target.line || 'none') === k ? 'is-on' : '', label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      target.line = k;
+      save();
+      applyLook();
+      redo();
+    });
+    lines.append(btn);
+  }
+  const flip = (key) => (on) => {
+    target[key] = on;
+    save();
+    applyLook();
+    redo();
+  };
+  const out = [
+    el('div', 'zg-tb-sec', '字形'),
+    check('斜体（不勾就是正体）', !!target.italic, flip('italic')),
+    check('加粗', !!target.bold, flip('bold')),
+    el('div', 'zg-tb-sec', '下划线'),
+    lines,
+  ];
+  // the underline's own colour (null = the same as the text)
+  if (target.line && target.line !== 'none') {
+    out.push(
+      check('下划线和文字同色', !target.lineColor, (on) => {
+        target.lineColor = on ? null : textColor();
+        save();
+        applyLook();
+        redo();
+      }),
+    );
+    if (target.lineColor) {
+      out.push(
+        colorPicker(
+          () => target.lineColor,
+          (hex) => {
+            target.lineColor = hex;
+            applyLook();
+            save();
+          },
+        ),
+      );
+    }
+  }
+
+  // 高光: 0 is none; the kind and colour show once it's on
+  out.push(
+    el('div', 'zg-tb-sec', '高光'),
+    slider('浓淡', 0, 100, 1, Number(target.hlOpacity) || 0, '%', (v) => {
+      const was = Number(target.hlOpacity) > 0;
+      target.hlOpacity = v;
+      applyLook();
+      save();
+      if (was !== v > 0) redo();
+    }),
+  );
+  if (Number(target.hlOpacity) > 0) {
+    const kind = el('div', 'zg-tb-seg');
+    for (const [k, label] of [['half', '下半截（像荧光笔）'], ['full', '整块']]) {
+      const btn = el('button', (target.hlKind || 'half') === k ? 'is-on' : '', label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        target.hlKind = k;
+        save();
+        applyLook();
+        redo();
+      });
+      kind.append(btn);
+    }
+    const swatches = el('div', 'zg-tb-swatchrow');
+    for (const [hex, name] of HL_SWATCHES) {
+      const sw = el('button', `zg-tb-sw${(target.hl || '').toLowerCase() === hex ? ' is-on' : ''}`);
+      sw.type = 'button';
+      sw.title = name;
+      sw.style.background = hex;
+      sw.addEventListener('click', () => {
+        target.hl = hex;
+        save();
+        applyLook();
+        redo();
+      });
+      swatches.append(sw);
+    }
+    out.push(
+      kind,
+      swatches,
+      colorPicker(
+        () => target.hl || '#ffe066',
+        (hex) => {
+          target.hl = hex;
+          swatches.querySelectorAll('.zg-tb-sw').forEach((x) => x.classList.remove('is-on'));
+          applyLook();
+          save();
+        },
+      ),
+    );
+  }
+  out.push(el('div', 'zg-tb-hint', '高光浓淡拉到 0 就是没有'));
+  return out;
+}
+
+// one-tap colours for 正文
+const BODY_SWATCHES = [['#ffffff', '纯白'], ['#f3ead8', '米白'], ['#d4d4d4', '浅灰'], ['#4a3426', '深棕'], ['#1c1c1c', '墨黑']];
+function renderBodyTab(body) {
+  const s = settings();
+  const b = s.body;
+  body.replaceChildren();
+  const redo = () => renderBodyTab(body);
+  body.append(previewBlock(PREVIEW_TEXT_OS));
+
+  // 正文颜色
+  const look = bodyLook();
+  const colorBox = el('div', 'zg-tb-group');
+  colorBox.append(
+    check('自动：背景亮就用深色字，背景暗就用白字', !!look.auto, (on) => {
+      setLook('auto', on);
+      save();
+      applyLook();
+      redo();
+    }),
+  );
+  if (look.auto) {
+    colorBox.append(
+      el('div', 'zg-tb-hint', bgLight === null ? '还没读到背景的明暗，先用白字' : bgLight ? '现在背景偏亮：用深色字 + 浅色光晕' : '现在背景偏暗：用白字 + 深色影子'),
+    );
+  } else {
+    const picker = colorPicker(
+      () => bodyLook().color || '#ffffff',
+      (hex) => {
+        setLook('color', hex);
+        paintSwatches();
+        applyLook();
+        save();
+        const sum = colorBox.closest('.zg-tb-fold')?.querySelector('.zg-tb-fold-sum');
+        if (sum) sum.textContent = hex.toUpperCase();
+      },
+    );
+    const swatches = el('div', 'zg-tb-swatchrow');
+    const paintSwatches = () =>
+      swatches.querySelectorAll('button').forEach((x) => x.classList.toggle('is-on', (bodyLook().color || '').toLowerCase() === x.dataset.hex));
+    for (const [hex, name] of BODY_SWATCHES) {
+      const sw = el('button', 'zg-tb-sw');
+      sw.type = 'button';
+      sw.title = name;
+      sw.dataset.hex = hex;
+      sw.style.background = hex;
+      sw.addEventListener('click', () => {
+        setLook('color', hex);
+        save();
+        applyLook();
+        redo();
+      });
+      swatches.append(sw);
+    }
+    paintSwatches();
+    colorBox.append(swatches, picker);
+  }
+  colorBox.append(
+    slider('浓淡', 40, 100, 1, look.opacity, '%', (v) => {
+      setLook('opacity', v);
+      applyLook();
+      save();
+    }),
+  );
+  if (!look.auto) {
+    colorBox.append(
+      textButton('颜色恢复主题默认（白色）', () => {
+        setLook('color', null);
+        setLook('opacity', 95);
+        save();
+        applyLook();
+        redo();
+      }),
+    );
+  }
+  const colorSum = look.auto ? '自动' : look.color ? look.color.toUpperCase() : '主题默认';
+  body.append(fold('正文颜色', colorSum, colorBox, 'body'));
+
+  // 正文字号
+  const sizeBox = el('div', 'zg-tb-group');
+  sizeBox.append(
+    check('单独设置正文字号（不跟酒馆的字体大小走）', b.size > 0, (on) => {
+      b.size = on ? Math.round(parseFloat(getComputedStyle(document.querySelector('#chat .mes_text') || document.body).fontSize) || 16) : 0;
+      save();
+      applyLook();
+      redo();
+    }),
+  );
+  if (b.size > 0) {
+    sizeBox.append(
+      slider('字号', 11, 28, 0.5, b.size, 'px', (v) => {
+        b.size = v;
+        applyLook();
+        save();
+      }),
+    );
+  }
+  sizeBox.append(el('div', 'zg-tb-hint', '不勾的时候，正文跟着酒馆设置里的字体大小走；勾上以后，酒馆的字体大小就只管菜单和按钮这些系统字'));
+  body.append(fold('正文字号', b.size > 0 ? `${b.size}px` : '跟酒馆', sizeBox, 'body'));
+
+  // 正文阴影
+  const shadeBox = el('div', 'zg-tb-group');
+  const KINDS = [['dark', '深色影子'], ['light', '浅色光晕'], ['none', '无']];
+  if (look.auto) {
+    shadeBox.append(el('div', 'zg-tb-hint', '「自动」开着：影子跟着字色自动选，白字配深色影子，深色字配浅色光晕'));
+  } else {
+    const seg = el('div', 'zg-tb-seg');
+    for (const [k, label] of KINDS) {
+      const btn = el('button', (look.shade || 'dark') === k ? 'is-on' : '', label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        setLook('shade', k);
+        save();
+        applyLook();
+        redo();
+      });
+      seg.append(btn);
+    }
+    shadeBox.append(seg);
+  }
+  shadeBox.append(
+    slider('浓淡', 0, 100, 1, look.shadow, '%', (v) => {
+      setLook('shadow', v);
+      applyLook();
+      save();
+    }),
+    el('div', 'zg-tb-hint', '白字配深色影子，浅色背景上的深色字配浅色光晕，字会更清楚'),
+  );
+  const kindName = look.auto ? '自动' : KINDS.find(([k]) => k === (look.shade || 'dark'))[1];
+  body.append(fold('正文阴影', `${kindName} · ${look.shadow}%`, shadeBox, 'body'));
 }
 
 function buildSheet() {
@@ -1451,17 +2377,21 @@ function buildSheet() {
   sheet.hidden = true;
   sheet.innerHTML = `
     <div class="zg-tb-sheet-head">
-      <div class="zg-tb-tabs"><button type="button" data-tab="bg" class="is-on">背景</button><button type="button" data-tab="font">字体</button><button type="button" data-tab="dlg">对话</button><button type="button" data-tab="os">OS</button></div>
+      <div class="zg-tb-tabs"><button type="button" data-tab="bg" class="is-on">背景</button><button type="button" data-tab="font">字体</button><button type="button" data-tab="body">正文</button><button type="button" data-tab="dlg">对话</button><button type="button" data-tab="os">OS</button><button type="button" data-tab="looks">方案</button></div>
       <button type="button" class="zg-tb-close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
     </div>
+    <div class="zg-tb-sheet-pin"></div>
     <div class="zg-tb-sheet-body"></div>`;
   document.body.append(sheet);
   const body = sheet.querySelector('.zg-tb-sheet-body');
   const show = (tab) => {
+    sheet.querySelector('.zg-tb-sheet-pin').replaceChildren();
     sheet.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('is-on', b.dataset.tab === tab));
     if (tab === 'bg') renderBackgroundTab(body);
     else if (tab === 'font') renderFontTab(body);
+    else if (tab === 'body') renderBodyTab(body);
     else if (tab === 'dlg') renderDialogueTab(body);
+    else if (tab === 'looks') renderLooksTab(body);
     else renderOsTab(body);
   };
   sheet.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
@@ -1494,6 +2424,7 @@ function mount() {
   buildBackgroundLayers();
   buildHeader();
   buildSheet();
+  seedLooks();
   placeBar();
   applyFilters();
   applyStage();
@@ -1504,7 +2435,14 @@ function mount() {
   bound = true;
   const { eventSource, eventTypes } = ctx();
   for (const type of ['CHAT_CHANGED', 'CHARACTER_EDITED', 'CHARACTER_PAGE_LOADED', 'SETTINGS_UPDATED', 'GROUP_UPDATED']) {
-    if (eventTypes[type]) eventSource.on(eventTypes[type], () => setTimeout(syncHeader, 120));
+    if (eventTypes[type])
+      eventSource.on(eventTypes[type], () =>
+        setTimeout(() => {
+          syncHeader();
+          applyLook(); // a card may have its own 正文 colour
+          applyFilters(); // … and its own 整体画面 / 局部模糊
+        }, 120),
+      );
   }
   for (const type of ['CHAT_CHANGED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'MORE_MESSAGES_LOADED']) {
     if (eventTypes[type]) eventSource.on(eventTypes[type], wrapAllOs);
@@ -1518,6 +2456,7 @@ function mount() {
   addEventListener('resize', () => {
     placeBar();
     applyStage();
+    paintWindow();
   });
   for (const id of ['bg1', 'bg_custom']) {
     const node = document.getElementById(id);
@@ -1529,7 +2468,7 @@ function unmount() {
   if (!mounted) return;
   mounted = false;
   document.body.classList.remove('zg-tb-on');
-  for (const node of [root, dimmer, stage, sheet, dynamicStyle]) node?.remove();
+  for (const node of [root, dimmer, stage, edgeBlur, sheet, dynamicStyle]) node?.remove();
   const bg = document.getElementById('bg1') || document.getElementById('bg_custom');
   if (bg) bg.style.filter = '';
 }
