@@ -263,6 +263,14 @@ body.zg-tb-on #chat {
 .zg-tb-preview > :not(.zg-tb-window) { position: relative; z-index: 1; }
 .zg-tb-preview-name { font-size: 12px; font-weight: 600; opacity: 0.7; margin: 0 0 4px; }
 .zg-tb-preview-text p { margin: 0; }
+/* 方案页预览顶上的一排图标：没开 UI 配色时，和主题本来的半透明白一样 */
+.zg-tb-uiprev { display: flex; flex-direction: column; gap: 7px; margin: 0 0 8px; color: #fff; font-size: 13px; line-height: 1; }
+.zg-tb-uiprev-row { display: flex; align-items: center; gap: 14px; }
+.zg-tb-uiprev-row > i { font-size: 15px; color: rgba(255, 255, 255, 0.8); }
+.zg-tb-uiprev-row > i.is-open { color: #fff; }
+.zg-tb-uiprev-row > span { font-weight: 600; margin-right: auto; }
+.zg-tb-uiprev b { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #1c1c1c; font-size: 10px; }
+.zg-tb-uiprev b i { color: inherit; }
 .zg-tb-preview q::before,
 .zg-tb-preview q::after { content: none; }
 .zg-tb-seg { display: flex; gap: 4px; padding: 3px; border-radius: 14px; background: var(--zg-tb-soft); }

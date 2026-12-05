@@ -64,6 +64,9 @@ const DEFAULTS = {
   // shade: the shadow under it — 'dark' (a dark shadow), 'light' (a pale glow), 'none'
   // auto: pick dark or white text from how bright the background is
   body: { color: null, opacity: 95, size: 0, shade: 'dark', auto: false },
+  // UI 配色: the icons and words of the bars (tavern top icons, this bar,
+  // the input bar, message buttons). color null = the theme's white.
+  ui: { color: null },
   // 我的整套方案: saved sets of font + 正文 + 对话 + OS + 整体画面 / 局部模糊
   looks: [],
   // the settings in use the first time this version ran were saved as 默认方案1
@@ -174,7 +177,7 @@ function settings() {
   for (const [k, v] of Object.entries(DEFAULTS)) if (s[k] === undefined) s[k] = structuredClone(v);
   // fill in missing fields without replacing the objects: the panels keep
   // references to them, and edits must land on the live settings
-  for (const key of ['color', 'os', 'body', 'edge']) {
+  for (const key of ['color', 'os', 'body', 'edge', 'ui']) {
     if (!s[key] || typeof s[key] !== 'object') s[key] = {};
     for (const [k, v] of Object.entries(DEFAULTS[key])) if (s[key][k] === undefined) s[key][k] = v;
   }
@@ -463,6 +466,7 @@ function snapshotLook(name) {
     bright: s.bright,
     blur: s.blur,
     edge: { ...s.edge },
+    ui: { ...s.ui },
   };
 }
 function findLookFont(look) {
@@ -489,6 +493,8 @@ function applySavedLook(look) {
   s.bright = look.bright;
   s.blur = look.blur;
   Object.assign(s.edge, look.edge);
+  // older 方案 have no UI 配色: those leave the current one as it is
+  if (look.ui) Object.assign(s.ui, look.ui);
   save();
   applyFilters();
   applyLook();
@@ -546,6 +552,7 @@ function looksBox(redo) {
             redo();
           },
         ],
+        ['复制分享码', () => shareLook(look)],
         [
           '改名',
           async () => {
@@ -576,7 +583,220 @@ function looksBox(redo) {
 }
 function renderLooksTab(body) {
   body.replaceChildren();
-  body.append(previewBlock(PREVIEW_TEXT_OS), looksBox(() => renderLooksTab(body)));
+  const redo = () => renderLooksTab(body);
+  const s = settings();
+  body.append(previewBlock(UI_PREVIEW + PREVIEW_TEXT_OS));
+  const u = s.ui;
+  const uiSum = isHex(u.color) ? u.color.toUpperCase() : '默认';
+  body.append(
+    fold('UI 配色', uiSum, uiBox(redo), 'looks'),
+    fold('我的方案', `${s.looks.length} 套`, looksBox(redo), 'looks'),
+    fold('分享码', '', shareBox(redo), 'looks'),
+  );
+}
+
+// a strip of the bars' icons on top of the 方案 preview, painted by UI 配色
+const UI_PREVIEW = `<div class="zg-tb-uiprev">
+  <span class="zg-tb-uiprev-row"><i class="fa-solid fa-sliders"></i><i class="fa-solid fa-plug"></i><i class="fa-solid fa-font is-open"></i><i class="fa-solid fa-book-atlas"></i><i class="fa-solid fa-user-gear"></i><i class="fa-solid fa-image"></i><i class="fa-solid fa-cubes"></i><i class="fa-solid fa-face-smile"></i></span>
+  <span class="zg-tb-uiprev-row"><span>角色名</span><b><i class="fa-solid fa-plus"></i></b><i class="fa-solid fa-bars"></i><i class="fa-solid fa-paper-plane"></i></span>
+</div>`;
+const UI_SWATCHES = [['#ffffff', '纯白'], ['#f3ead8', '米白'], ['#c9b8f0', '淡紫'], ['#8a6d5a', '可可'], ['#4a3426', '深棕'], ['#1c1c1c', '墨黑']];
+function uiBox(redo) {
+  const u = settings().ui;
+  const box = el('div', 'zg-tb-group');
+  const done = (hex) => {
+    u.color = hex;
+    applyLook();
+    save();
+  };
+  const swatches = el('div', 'zg-tb-swatchrow');
+  const paintSwatches = () => swatches.querySelectorAll('button').forEach((x) => x.classList.toggle('is-on', (u.color || '').toLowerCase() === x.dataset.hex));
+  for (const [hex, name] of UI_SWATCHES) {
+    const sw = el('button', 'zg-tb-sw');
+    sw.type = 'button';
+    sw.title = name;
+    sw.dataset.hex = hex;
+    sw.style.background = hex;
+    sw.addEventListener('click', () => {
+      done(hex);
+      redo();
+    });
+    swatches.append(sw);
+  }
+  paintSwatches();
+  const picker = colorPicker(
+    () => u.color || '#ffffff',
+    (hex) => {
+      done(hex);
+      paintSwatches();
+      const sum = box.closest('.zg-tb-fold')?.querySelector('.zg-tb-fold-sum');
+      if (sum) sum.textContent = hex.toUpperCase();
+    },
+  );
+  box.append(
+    el('div', 'zg-tb-hint', '酒馆顶上的图标、醉梦顶栏和这个设置面板、输入栏按钮、名字和时间、思考过程、消息下面的小按钮，统一换成一个颜色'),
+    swatches,
+    picker,
+    textButton('默认配色', () => {
+      Object.assign(u, structuredClone(DEFAULTS.ui));
+      applyLook();
+      save();
+      redo();
+    }),
+  );
+  return box;
+}
+
+/* ── 分享码: a 方案 as one line of text. Only colours, sizes and names go in;
+   a code from someone else is checked field by field before it is kept. ── */
+const LOOK_ENUMS = {
+  mode: ['gradient', 'solid'],
+  line: ['none', 'solid', 'wavy', 'dashed', 'dotted', 'double'],
+  hlKind: ['half', 'full'],
+  shade: ['dark', 'light', 'none'],
+  pos: ['none', 'top', 'bottom', 'both'],
+};
+function cleanPart(raw, def) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const [k, d] of Object.entries(def)) {
+    const v = src[k];
+    if (LOOK_ENUMS[k]) out[k] = LOOK_ENUMS[k].includes(v) ? v : d;
+    // every number in these parts is a 0–100 slider (正文字号 is kept under 40 below)
+    else if (typeof d === 'number') out[k] = Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.max(0, Math.min(100, Number(v))) : d;
+    else if (typeof d === 'boolean') out[k] = typeof v === 'boolean' ? v : d;
+    else out[k] = isHex(v) ? v : v === null ? null : d; // the rest are colours
+  }
+  return out;
+}
+function cleanLook(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.color) throw new Error('里面没有方案');
+  const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : null);
+  const num = (v, lo, hi, d) => (Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : d);
+  const look = {
+    name: (str(raw.name, 40) || '').trim() || '分享的方案',
+    font: str(raw.font, 200),
+    fontName: str(raw.fontName, 200),
+    fontFamily: str(raw.fontFamily, 300),
+    body: cleanPart(raw.body, DEFAULTS.body),
+    shadow: num(raw.shadow, 0, 100, DEFAULTS.shadow),
+    color: cleanPart(raw.color, DEFAULTS.color),
+    os: cleanPart(raw.os, DEFAULTS.os),
+    bright: num(raw.bright, 0, 200, 100),
+    blur: num(raw.blur, 0, 60, 0),
+    edge: cleanPart(raw.edge, DEFAULTS.edge),
+  };
+  if (raw.ui) look.ui = cleanPart(raw.ui, DEFAULTS.ui);
+  if (look.body.size > 40) look.body.size = 40;
+  return look;
+}
+const b64url = (bytes) => {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+async function lookCode(look) {
+  const bytes = new TextEncoder().encode(JSON.stringify(look));
+  // shorter when the browser can squeeze it; ZMJ1 is the plain kind
+  if (typeof CompressionStream === 'function') {
+    try {
+      return `ZMJ1Z:${b64url(await pipe(bytes, new CompressionStream('deflate-raw')))}`;
+    } catch {
+      /* fall through */
+    }
+  }
+  return `ZMJ1:${b64url(bytes)}`;
+}
+async function readCode(text) {
+  const m = String(text || '').match(/ZMJ1(Z?):([A-Za-z0-9_-]+)/);
+  if (!m) throw new Error('没找到分享码（应该是 ZMJ1 开头的一串）');
+  let bytes;
+  try {
+    bytes = Uint8Array.from(atob(m[2].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  } catch {
+    throw new Error('分享码不完整，可能复制少了一截');
+  }
+  if (m[1]) {
+    if (typeof DecompressionStream !== 'function') throw new Error('这个浏览器太旧，打不开这种分享码');
+    try {
+      bytes = await pipe(bytes, new DecompressionStream('deflate-raw'));
+    } catch {
+      throw new Error('分享码不完整，可能复制少了一截');
+    }
+  }
+  let raw;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error('分享码不完整，可能复制少了一截');
+  }
+  return cleanLook(raw);
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    /* not allowed here (plain http on a phone): try the old way */
+  }
+  try {
+    const ta = el('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+async function shareLook(look) {
+  const code = await lookCode(look);
+  if (await copyText(code)) {
+    toastr.success(`「${look.name}」的分享码已复制，发给朋友就行`, '', { timeOut: 2000 });
+    return;
+  }
+  await ctx().Popup.show.input('分享码', '没能自动复制：点进框里全选，再复制', code);
+}
+function shareBox(redo) {
+  const s = settings();
+  const box = el('div', 'zg-tb-group');
+  box.append(
+    el('div', 'zg-tb-hint', '把一套方案变成一串字，发给朋友，她粘贴进来就有同样的颜色和画面。字体本身发不过去：她那边有同名字体才会换上，没有就用她自己现在的'),
+    textButton('复制现在这一套的分享码', () => shareLook(snapshotLook('朋友分享的方案'))),
+    el('div', 'zg-tb-hint', '想分享存好的方案：在「我的方案」里长按它 → 复制分享码'),
+  );
+  const row = el('div', 'zg-tb-saverow');
+  const input = el('input', 'zg-tb-input');
+  input.placeholder = '粘贴朋友发的分享码';
+  input.spellcheck = false;
+  input.autocapitalize = 'off';
+  input.setAttribute('autocomplete', 'off');
+  row.append(
+    input,
+    textButton('导入', async () => {
+      let look;
+      try {
+        look = await readCode(input.value);
+      } catch (e) {
+        toastr.warning(e.message, '这串分享码读不出来', { timeOut: 4000 });
+        return;
+      }
+      let name = look.name;
+      while (s.looks.some((l) => l.name === name)) name += '·导入';
+      look.name = name;
+      s.looks.unshift(look);
+      save();
+      foldOpen.looks = '我的方案';
+      redo();
+      toastr.success(`已导入「${name}」，在「我的方案」里点一下就能换上`, '', { timeOut: 2500 });
+    }, 'is-primary'),
+  );
+  box.append(row);
+  return box;
 }
 // presets that come with a release (empty here; the public pack fills it in)
 const BUILT_IN_LOOKS = [
@@ -1171,8 +1391,78 @@ function applyLook() {
       ${hlCss(os)}
     }`);
   }
+  rules.push(uiCss());
   dynamicStyle.textContent = rules.join('\n');
   updateFontPreview();
+}
+
+// UI 配色 → CSS. Nothing when it's off (color null and not 自动), so the
+// theme's own white stays exactly as it was.
+const UI_ICONS = [
+  '#top-settings-holder .drawer-icon',
+  '#send_form .interactable',
+  '#send_form #options_button',
+  '#send_form #extensionsMenuButton',
+  '#send_but',
+  '#mes_continue',
+  '#mes_impersonate',
+  '#chat .mes_buttons .mes_button',
+  '#chat .mes_buttons .extraMesButtonsHint',
+  '#chat .swipe_left',
+  '#chat .swipe_right',
+  '#chat .swipes-counter',
+  '#zg-tb-sheet .zg-tb-uiprev-row > i',
+  // the words around each message: names, time / floor / tokens, the thinking block
+  '#chat .mes .ch_name .name_text',
+  '#chat .mes .timestamp',
+  '#chat .mes .mesIDDisplay',
+  '#chat .mes .mes_timer',
+  '#chat .mes .tokenCounterDisplay',
+  '#chat .mes_reasoning_header',
+  '#chat .mes_reasoning_header *',
+  '#chat .mes_reasoning_header_title::before',
+  '#chat .mes_reasoning',
+  '#chat .mes_reasoning *',
+];
+const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+function hexLum(hex) {
+  const x = hex.replace('#', '');
+  const ch = (i) => parseInt(x.slice(i, i + 2), 16) / 255;
+  return 0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4);
+}
+// one colour, nothing else to set: off (null) = the theme's own white
+function uiCss() {
+  const color = settings().ui.color;
+  if (!isHex(color)) return '';
+  const ink = `color-mix(in srgb, ${color} 88%, transparent)`;
+  // the + on the follow button sits on a disc of the UI colour: dark or white mark, whichever reads
+  const mark = hexLum(color) > 0.55 ? '#1c1c1c' : '#ffffff';
+  const icons = UI_ICONS.map((x) => `html body ${x}`).join(', ');
+  return `${icons} { color: ${ink} !important; }
+  html body #top-settings-holder .drawer-icon.openIcon, html body #zg-tb-sheet .zg-tb-uiprev-row > i.is-open { color: ${color} !important; }
+  html body #zg-topbar, html body #zg-tb-sheet .zg-tb-uiprev { color: ${ink} !important; }
+  html body #zg-topbar .zg-tb-follow:not(.is-on), html body #zg-tb-sheet .zg-tb-uiprev b { background: ${color} !important; color: ${mark} !important; }
+  ${panelCss(color, mark)}`;
+}
+// this settings panel follows the same colour: words, selected pills
+// (filled with the colour, mark-coloured text), ticks, swatch rings, sliders
+function panelCss(color, mark) {
+  const P = 'html body #zg-tb-sheet';
+  const mix = (n) => `color-mix(in srgb, ${color} ${n}%, transparent)`;
+  return `${P} { color: ${color} !important; }
+  ${P} .zg-tb-input { color: ${color} !important; }
+  ${P} .zg-tb-input::placeholder { color: ${mix(50)} !important; }
+  ${P} :is(.zg-tb-tabs button.is-on, .zg-tb-seg button.is-on, .zg-tb-textbtn.is-primary, .zg-tb-tag.is-on) { background: ${color} !important; color: ${mark} !important; }
+  ${P} .zg-tb-tick { border-color: ${mix(55)} !important; }
+  ${P} .zg-tb-font.is-on .zg-tb-tick { background: ${color} !important; border-color: ${color} !important; }
+  ${P} .zg-tb-sw { border-color: ${mix(55)} !important; }
+  ${P} :is(.zg-tb-sw.is-on, .zg-tb-slot.is-on .zg-tb-slot-sw) { outline-color: ${color} !important; }
+  ${P} .zg-tb-slider input[type='range'] { background: ${mix(28)} !important; }
+  ${P} .zg-tb-slider.is-centered input[type='range'] { background: linear-gradient(90deg, transparent calc(50% - 1px), ${mix(85)} calc(50% - 1px), ${mix(85)} calc(50% + 1px), transparent calc(50% + 1px)) center / 100% 10px no-repeat, ${mix(28)} !important; }
+  ${P} .zg-tb-slider input[type='range']::-webkit-slider-thumb { background: ${color} !important; }
+  ${P} .zg-tb-slider input[type='range']::-moz-range-thumb { background: ${color} !important; }
+  ${P} .zg-tb-preview-text { color: var(--zg-text) !important; }
+  ${P} .zg-tb-action-card { color: #fff !important; }`;
 }
 
 // Full-width brackets aren't marked by the tavern, so their text gets a
@@ -1576,7 +1866,7 @@ function renderBackgroundTab(body) {
 // A section that folds: tap the title to open it. One is open at a time in
 // each tab, so things fit under the pinned preview. Which one is open is
 // remembered per tab while the panel is in use.
-const foldOpen = { bg: '整体画面', body: '正文颜色', font: '', dlg: '颜色', os: '颜色' };
+const foldOpen = { bg: '整体画面', body: '正文颜色', font: '', dlg: '颜色', os: '颜色', looks: '我的方案' };
 function fold(title, summary, content, tab = 'bg') {
   const wrap = el('div', `zg-tb-fold${foldOpen[tab] === title ? ' is-open' : ''}`);
   const head = el('button', 'zg-tb-fold-head');
